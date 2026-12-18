@@ -1,0 +1,7 @@
+# OpenSearch goldens (testdata/replay/os_*.json) that Brief does not pass
+# yet. TestES_KibanaReplay logs their failure; a listed golden that passes
+# fails the test, so remove its line when its feature lands.
+# See a golden's diffs with:
+#   REPLAY=os_core_boot REPLAY_CONTINUE=1 go test -count=1 -run TestES_KibanaReplay .
+
+# (none pending)
