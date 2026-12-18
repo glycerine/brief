@@ -299,3 +299,8 @@ and if docker doesn't have it, it runs docker pull <image> before starting.
    check that out previously with, for example, 
    `git clone https://github.com/opensearch-project/OpenSearch-Dashboards`,
    and then supply the path to the checkout as the argument to -home.
+
+------------
+Copyright (C) 2026 Jason E. Aten, Ph.d.
+
+See LICENSE: BSD style 3-clause license; the same as Go.
