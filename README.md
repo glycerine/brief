@@ -1,7 +1,8 @@
 brief: distributed full-text-search in Golang
 =============================================
 
-Brief is similar to Elasticsearch or Quickwit, but written in Golang instead of Java/Rust.
+Brief is distributed full-text search engine similar to 
+Elasticsearch or Quickwit, but written in Golang instead of Java/Rust.
 
 Brief combines three main components, each already in Go:
 
@@ -17,6 +18,136 @@ open source Apache2 licensed successor.
 
 Brief implements the OpenSearch API. The OpenSearch Dashboard (OSD) is the Apache2 licensed fork of elastic's Kibana.
 Our brief is now able to run OSD. [See the OSD section below](#osd) and the "brief osd" command.
+
+## a simple demo (a web search interface, like Google)
+
+![image](brief_web_search.png)
+
+~~~
+# install brief:
+git clone https://github.com/glycerine/rpc_hybrid
+cd rpc_hybrid/tube && make # build the 'brief' full-text-search tool. installs into $GOPATH/bin
+
+# start a tube (Raft) node, if you don't already have a tube cluster running, with:
+tube -demo &> log.tube.demo & # omit if tube cluster already available.
+
+# set up one backend indexer. One replica per shard is the default;
+# with N nodes, brief serve -replicas N keeps each shard on N of them.
+# The Brief data (documents and bleve indexes) is kept on disk, in
+# ~/.local/share/_brief-full-text-search/ ($XDG_DATA_HOME/_brief-full-text-search/
+# if set; it may be a symlink to a directory on a bigger disk);
+# -data DIR elsewhere.
+# A restarted brief serve has it all again.
+brief serve &> log.brief.serve &
+
+# add documents
+brief index docs brief_full_text_search/ # use the local source repo, just as an example
+# says: indexed 222 files from 1 path(s) into docs
+
+brief webdemo  # searches the brief serve node at http://localhost:9200 by default (-backend URL for another)
+# says: brief webdemo: open http://127.0.0.1:8080/ (searching index "docs" via http://localhost:9200)
+
+# open browser, point it at http://127.0.0.1:8080/, and search!
+
+# to start over: stop brief serve, then delete every brief record in Tube
+# and this host's brief data (it lists what it will delete and asks first)
+brief wipe
+~~~
+
+an even simpler demo is this, which does all three steps for you.
+This uses just one process. It does not run tube:
+
+~~~
+brief webdemo -memonly # loaded with Brief's design documents as a demo
+~~~
+
+# OSD 
+
+OSD is the open source (Apache2 licensed) fork of Kibana. It has evolved separately since 2021.
+
+If you have docker installed, you can launch the OpenSearchDashboard (OSD).
+
+Prepare by pulling down the OSD docker image with: 
+
+~~~
+docker pull opensearchproject/opensearch-dashboards:3.10.0
+~~~
+
+and then launch OSD with
+~~~
+brief osd
+~~~
+
+## notes on the "brief osd" command
+
+By default you start "brief serve" separately from "brief osd". "brief osd" 
+does not start a backend; it connects to a Brief node that's already
+running:
+
+~~~
+brief serve   # terminal 1: listens on localhost:9200, data kept on disk
+
+brief osd     # terminal 2: OSD UI at http://127.0.0.1:5601
+~~~
+
+If nothing answers at the backend address, brief osd stops right 
+away with: "no Brief node answers at http://localhost:9200 ...
+start one with brief serve, or give -backend, or use -memonly".
+           
+You have two other options:
+           
+ * brief osd -backend URL uses a node at another address.
+ 
+ * brief osd -memonly starts a Brief node inside the brief osd
+   process, so you need only one command. That node lives in memory
+   only, so everything you index or create in OSD (sample data, 
+   dashboards) is gone when brief osd exits. It's good for a quick
+   try; use brief serve for anything you want to keep.
+                         
+ The flags -memonly and -backend cannot both be used at once.
+
+## query languages
+
+Brief supports four query languages plus a scripting language, derived from OpenSearch.
+
+1. Elasticsearch Query DSL — structured JSON
+
+~~~
+  {"query":{"bool":{"must":[
+    {"match":{"title":"database"}},
+    {"range":{"year":{"gte":2020}}}
+  ]}}}
+~~~
+
+  Composable Boolean expressions, full-text search, fuzzy matching, nested documents, BM25 ranking, geospatial queries, vector search and aggregations.
+
+2. Lucene query syntax — compact text
+
+~~~
+  title:"distributed database" AND year:[2020 TO 2026]
+~~~
+
+Supports parentheses, wildcards, Boolean operators, field selection and ranges.
+
+3. OpenSearch PPL — Piped Processing Language
+
+~~~
+  source=orders | where price > 100 | stats count() by country
+~~~
+
+Unix-style pipelines with filtering, projection, aggregation, sorting, deduplication and computed columns.
+
+4. OpenSearch SQL
+
+~~~
+  SELECT country, count(*) FROM orders WHERE price > 100 GROUP BY country
+~~~
+
+Translates eligible predicates into the underlying Query DSL.
+
+5. Painless
+
+A subset of Elasticsearch's scripting language for computed fields, sorting and predicates.
 
 ## performance: benchmark Brief (Go) versus QuickWit (Rust)
 
@@ -139,136 +270,7 @@ BRIEF_COMPARE_INGEST=test_vectors/corpus.tar.gz go test -run TestIngestSpeed -v 
 * It logs both the space allocated (what du counts) and file 
   sizes for each part, for brief and Quickwit.
 
-## query languages
 
-Brief supports four query languages plus a scripting language, derived from OpenSearch.
-
-1. Elasticsearch Query DSL — structured JSON
-
-~~~
-  {"query":{"bool":{"must":[
-    {"match":{"title":"database"}},
-    {"range":{"year":{"gte":2020}}}
-  ]}}}
-~~~
-
-  Composable Boolean expressions, full-text search, fuzzy matching, nested documents, BM25 ranking, geospatial queries, vector search and aggregations.
-
-2. Lucene query syntax — compact text
-
-~~~
-  title:"distributed database" AND year:[2020 TO 2026]
-~~~
-
-Supports parentheses, wildcards, Boolean operators, field selection and ranges.
-
-3. OpenSearch PPL — Piped Processing Language
-
-~~~
-  source=orders | where price > 100 | stats count() by country
-~~~
-
-Unix-style pipelines with filtering, projection, aggregation, sorting, deduplication and computed columns.
-
-4. OpenSearch SQL
-
-~~~
-  SELECT country, count(*) FROM orders WHERE price > 100 GROUP BY country
-~~~
-
-Translates eligible predicates into the underlying Query DSL.
-
-5. Painless
-
-A subset of Elasticsearch's scripting language for computed fields, sorting and predicates.
-
-
-## a simple demo (a web search interface, like Google)
-
-![image](brief_web_search.png)
-
-~~~
-# install brief:
-git clone https://github.com/glycerine/rpc_hybrid
-cd rpc_hybrid/tube && make # build the 'brief' full-text-search tool. installs into $GOPATH/bin
-
-# start a tube (Raft) node, if you don't already have a tube cluster running, with:
-tube -demo &> log.tube.demo & # omit if tube cluster already available.
-
-# set up one backend indexer. One replica per shard is the default;
-# with N nodes, brief serve -replicas N keeps each shard on N of them.
-# The Brief data (documents and bleve indexes) is kept on disk, in
-# ~/.local/share/_brief-full-text-search/ ($XDG_DATA_HOME/_brief-full-text-search/
-# if set; it may be a symlink to a directory on a bigger disk);
-# -data DIR elsewhere.
-# A restarted brief serve has it all again.
-brief serve &> log.brief.serve &
-
-# add documents
-brief index docs brief_full_text_search/ # use the local source repo, just as an example
-# says: indexed 222 files from 1 path(s) into docs
-
-brief webdemo  # searches the brief serve node at http://localhost:9200 by default (-backend URL for another)
-# says: brief webdemo: open http://127.0.0.1:8080/ (searching index "docs" via http://localhost:9200)
-
-# open browser, point it at http://127.0.0.1:8080/, and search!
-
-# to start over: stop brief serve, then delete every brief record in Tube
-# and this host's brief data (it lists what it will delete and asks first)
-brief wipe
-~~~
-
-an even simpler demo is this, which does all three steps for you.
-This uses just one process. It does not run tube:
-
-~~~
-brief webdemo -memonly # loaded with Brief's design documents as a demo
-~~~
-
-# OSD 
-
-OSD is the open source (Apache2 licensed) fork of Kibana. It has evolved separately since 2021.
-
-If you have docker installed, you can launch the OpenSearchDashboard (OSD).
-
-Prepare by pulling down the OSD docker image with: 
-
-~~~
-docker pull opensearchproject/opensearch-dashboards:3.10.0
-~~~
-
-and then launch OSD with
-~~~
-brief osd
-~~~
-
-## notes on the "brief osd" command
-
-By default you start "brief serve" separately from "brief osd". "brief osd" 
-does not start a backend; it connects to a Brief node that's already
-running:
-
-~~~
-brief serve   # terminal 1: listens on localhost:9200, data kept on disk
-
-brief osd     # terminal 2: OSD UI at http://127.0.0.1:5601
-~~~
-
-If nothing answers at the backend address, brief osd stops right 
-away with: "no Brief node answers at http://localhost:9200 ...
-start one with brief serve, or give -backend, or use -memonly".
-           
-You have two other options:
-           
- * brief osd -backend URL uses a node at another address.
- 
- * brief osd -memonly starts a Brief node inside the brief osd
-   process, so you need only one command. That node lives in memory
-   only, so everything you index or create in OSD (sample data, 
-   dashboards) is gone when brief osd exits. It's good for a quick
-   try; use brief serve for anything you want to keep.
-                         
- The flags -memonly and -backend cannot both be used at once.
 
 ## Q: which version of OSD is run?
 
@@ -301,6 +303,6 @@ and if docker doesn't have it, it runs docker pull <image> before starting.
    and then supply the path to the checkout as the argument to -home.
 
 ------------
-Copyright (C) 2026 Jason E. Aten, Ph.d.
+Copyright (C) 2026 Jason E. Aten, Ph.D.
 
 See LICENSE: BSD style 3-clause license; the same as Go.
