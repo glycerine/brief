@@ -12,7 +12,7 @@ require (
 	github.com/glycerine/porcupine v1.2.8-jea
 	github.com/glycerine/rpc_hybrid v1.66.1
 	github.com/glycerine/vfs v0.4.2
-	github.com/glycerine/yogadb v0.27.1
+	github.com/glycerine/yogadb v0.27.2
 	github.com/glycerine/zapx/v17 v17.2.6-jea-10
 	github.com/klauspost/compress v1.20.5
 	golang.org/x/crypto v0.59.0
