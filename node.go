@@ -523,10 +523,7 @@ func (n *Node) Close() {
 		n.wg.Wait()
 		n.cfg.Transport.Close()
 		n.pits.mu.Lock()
-		for id, p := range n.pits.m {
-			p.release()
-			delete(n.pits.m, id)
-		}
+		clear(n.pits.m)
 		n.pits.mu.Unlock()
 		for _, lr := range reps {
 			lr.rep.Close()

@@ -67,7 +67,7 @@ var corpusQueries = []string{
 }
 
 // BenchmarkES_ShardSearch: a scored match query over a 5000-doc replica,
-// as the shard phase runs it per request: over bleve, and the full scan.
+// as the shard phase runs it per request: over Goardex, and the full scan.
 func BenchmarkES_ShardSearch(b *testing.B) {
 	sess := NewSession() // this goroutine's
 	defer sess.Close()
@@ -85,8 +85,11 @@ func BenchmarkES_ShardSearch(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	if err := s.WaitIndexed(context.Background(), s.Meta().LCP); err != nil {
+		b.Fatal(err)
+	}
 	q := []byte(`{"bool":{"must":[{"match":{"body":"fox river"}}],"filter":[{"term":{"tag":"b"}}]}}`)
-	b.Run("bleve", func(b *testing.B) {
+	b.Run("goardex", func(b *testing.B) {
 		sess := NewSession() // this goroutine's
 		defer sess.Close()
 		for i := 0; i < b.N; i++ {
@@ -105,4 +108,30 @@ func BenchmarkES_ShardSearch(b *testing.B) {
 			c.evalDocs("c", recs, 0)
 		}
 	})
+}
+
+// BenchmarkES_Index5000 includes writes, asynchronous indexing to the
+// final checkpoint and closing a fresh in-memory shard.
+func BenchmarkES_Index5000(b *testing.B) {
+	sess := NewSession()
+	defer sess.Close()
+	r := rand.New(rand.NewSource(1))
+	reqs := make([]WriteReq, 5000)
+	for i := range reqs {
+		reqs[i] = corpusDoc(r, i)
+		reqs[i].ID = fmt.Sprintf("d%05d", i)
+	}
+	b.ResetTimer()
+	for range b.N {
+		s := esTestShard(b, corpusMapping)
+		for k := 0; k < len(reqs); k += 100 {
+			if _, _, err := s.ApplyPrimary(sess, 1, reqs[k:k+100]); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if err := s.WaitIndexed(context.Background(), s.Meta().LCP); err != nil {
+			b.Fatal(err)
+		}
+		s.Close()
+	}
 }

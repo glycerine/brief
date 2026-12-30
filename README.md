@@ -6,7 +6,7 @@ Elasticsearch or Quickwit, but written in Golang instead of Java/Rust.
 
 Brief combines three main components, each already in Go:
 
-1) bleve for in-process full-text-search indexing;
+1) [Goardex](https://goaring.com/goardex/) v1.0.0 for in-process full-text indexing. See [the conversion and benchmarks](CONVERT_TO_GOARDEX.md).
 
 2) yogadb for document storage; and
 
@@ -24,16 +24,17 @@ Our brief is now able to run OSD. [See the OSD section below](#osd) and the "bri
 ![image](brief_web_search.png)
 
 ~~~
-# install brief:
-git clone https://github.com/glycerine/rpc_hybrid
-cd rpc_hybrid/tube && make # build the 'brief' full-text-search tool. installs into $GOPATH/bin
+# Install this branch from the root of this repository.
+go install ./cmd/brief
+# Install Tube separately if needed.
+go install github.com/glycerine/rpc_hybrid/tube/cmd/tube
 
 # start a tube (Raft) node, if you don't already have a tube cluster running, with:
 tube -demo &> log.tube.demo & # omit if tube cluster already available.
 
 # set up one backend indexer. One replica per shard is the default;
 # with N nodes, brief serve -replicas N keeps each shard on N of them.
-# The Brief data (documents and bleve indexes) is kept on disk, in
+# The Brief data (documents and Goardex indexes) is kept on disk, in
 # ~/.local/share/_brief-full-text-search/ ($XDG_DATA_HOME/_brief-full-text-search/
 # if set; it may be a symlink to a directory on a bigger disk);
 # -data DIR elsewhere.
@@ -41,7 +42,7 @@ tube -demo &> log.tube.demo & # omit if tube cluster already available.
 brief serve &> log.brief.serve &
 
 # add documents
-brief index docs brief_full_text_search/ # use the local source repo, just as an example
+brief index docs . # use the local source repo, just as an example
 # says: indexed 222 files from 1 path(s) into docs
 
 brief webdemo  # searches the brief serve node at http://localhost:9200 by default (-backend URL for another)
@@ -149,9 +150,11 @@ Translates eligible predicates into the underlying Query DSL.
 
 A subset of Elasticsearch's scripting language for computed fields, sorting and predicates.
 
-## performance: benchmark Brief (Go) versus QuickWit (Rust)
+## Historical performance of Brief with Bleve versus Quickwit
 
-Brief ingested the 20,869-file corpus (tube/brief_full_text_search/test_vectors/corpus.tar.gz but uncompressed) 
+For this branch see [Goardex conversion and benchmarks](CONVERT_TO_GOARDEX.md). The figures below predate the conversion.
+
+Brief ingested the 20,869-file corpus (test_vectors/corpus.tar.gz but uncompressed)
 in 1.44 s copied in and 0.71 s by path. 
 
 Quickwit took 4.11 s until all documents were searchable. On the 869-file corpus Quickwit took about 4.0 s, against brief's 0.27 s.
@@ -183,11 +186,11 @@ Where Quickwit's time goes:
 										
    Without the forced commit, Quickwit's default is to commit every 60 s, so documents could take up to a minute to appear.
 										  
-The test is TestIngestSpeed in tube/brief_full_text_search/ingest_speed_test.go, 
+The test is TestIngestSpeed in ingest_speed_test.go,
 committed as f6484e2e. Run it on any directory:
 
 ~~~
-BRIEF_COMPARE_INGEST=/path/to/corpus go test -run TestIngestSpeed -v ./tube/brief_full_text_search/
+BRIEF_COMPARE_INGEST=/path/to/corpus go test -run TestIngestSpeed -v .
 ~~~
 
  * It builds the requests before the clock starts, so file reading isn't timed.
@@ -261,7 +264,7 @@ Test changes (commit bc6f9479):
    they unpack into the test's temp directory. For example:
  
 ~~~
-BRIEF_COMPARE_INGEST=test_vectors/corpus.tar.gz go test -run TestIngestSpeed -v ./tube/brief_full_text_search/
+BRIEF_COMPARE_INGEST=test_vectors/corpus.tar.gz go test -run TestIngestSpeed -v .
 ~~~
 
 * The ingest test now waits for brief's segments to settle 
@@ -275,7 +278,7 @@ BRIEF_COMPARE_INGEST=test_vectors/corpus.tar.gz go test -run TestIngestSpeed -v 
 ## Q: which version of OSD is run?
 
 By default, "brief osd" uses the docker image opensearchproject/opensearch-dashboards:3.10.0, 
-set as DefaultOSDImage in tube/brief_full_text_search/osd_launch.go. 
+set as DefaultOSDImage in osd_launch.go.
 The version is pinned: it is the OSD that brief is tested with 
 (TestOSDOnBrief and TestOSDUpgradeMigration in tube/cmd/brief/osd_test.go), 
 so a new OSD release cannot change what "brief osd" runs. Moving to a 

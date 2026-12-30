@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/glycerine/bleve/v2/analysis/datetime/optional"
 	"log"
 	"os"
 	"path/filepath"
@@ -17,11 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	index "github.com/blevesearch/bleve_index_api"
-	"github.com/glycerine/bleve/v2"
-	"github.com/glycerine/bleve/v2/document"
-	"github.com/glycerine/bleve/v2/index/scorch"
-	"github.com/glycerine/bleve/v2/mapping"
 	"github.com/glycerine/greenpack/msgp"
 	"github.com/glycerine/yogadb"
 )
@@ -93,12 +87,12 @@ type ShardConfig struct {
 	Key     ShardKey
 	UUID    string
 	Dir     string
-	Mapping []byte // bleve IndexMapping JSON
+	Mapping []byte // shard index options JSON
 	KeepOps int    // ops kept below the truncation floor (default 10000)
 	// KeepWriterOps: a coordinator's names and floor are forgotten once
 	// its last op is this far behind the GCP (requests.go; default 1<<24)
 	KeepWriterOps int
-	IndexBatch    int // ops per bleve batch (default 2000)
+	IndexBatch    int // ops per Goardex batch (default 2000)
 	// StoreFormat is the record format to write (storeFormat*; 0: the
 	// newest). storeFormatInline keeps a store readable by binaries from
 	// before store-once, for a cluster that may yet be downgraded.
@@ -108,7 +102,7 @@ type ShardConfig struct {
 	SourceCodec string
 	// ES is the index's Elasticsearch definition (esIndexDef JSON), if
 	// it has one: its documents are then indexed as the ES engine
-	// indexes them (esBleveDoc), under its mappings (SetESDef updates).
+	// indexes them (indexDocument), under its mappings (SetESDef updates).
 	ES []byte
 }
 
@@ -134,13 +128,13 @@ func writeFormat(cfg ShardConfig) int {
 // copy taker reports, as a taker from an older binary would.
 var testTakerMaxFormat atomic.Int64
 
-// Shard is one replica: yogadb (documents, op log, meta) plus bleve.
+// Shard is one replica: yogadb (documents, op log, meta) plus Goardex.
 type Shard struct {
 	cfg ShardConfig
 	// lostOps: see MayHaveLostOps
 	lostOps atomic.Bool
 	// esMap: the index's ES mappings, when it has an ES definition (its
-	// documents are then indexed by esBleveDoc)
+	// documents are then indexed by indexDocument)
 	esMap atomic.Pointer[esShardMap]
 	mu    sync.Mutex // serializes mutations of db and meta
 
@@ -170,9 +164,9 @@ type Shard struct {
 	pending pendingBodies
 
 	imu     sync.Mutex // indexer critical section; guards idx swaps
-	idx     bleve.Index
+	idx     *shardIndex
 	indexed atomic.Uint64
-	im      *mapping.IndexMappingImpl
+	im      *indexMapping
 
 	pmu      sync.Mutex
 	progress chan struct{}
@@ -189,10 +183,7 @@ type Shard struct {
 // wait can tell one that failed after it began from one before.
 type idxFault struct{ err error }
 
-const (
-	keyMeta     = "m/meta"
-	briefSeqKey = "brief-seq"
-)
+const keyMeta = "m/meta"
 
 func docKey(id string) string { return "d/" + id }
 func opKey(seq uint64) string { return fmt.Sprintf("o/%016x", seq) }
@@ -216,46 +207,6 @@ func randomHex(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// bleveMapping is the bleve index mapping type.
-type bleveMapping = mapping.IndexMappingImpl
-
-// defaultBleveMapping is the bleve mapping every index has under its ES
-// mappings: documents are indexed as ES documents (esBleveDoc), so it
-// only names a default analyzer, the ES standard one (esStdAnalyzerName),
-// for anything that analyzes a field through it.
-func defaultBleveMapping() []byte {
-	im := bleve.NewIndexMapping()
-	im.DefaultAnalyzer = esStdAnalyzerName
-	im.StoreDynamic = false // _source lives in yogadb
-	b, err := json.Marshal(im)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func buildMapping(raw []byte) (*mapping.IndexMappingImpl, error) {
-	im := bleve.NewIndexMapping()
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, im); err != nil {
-			return nil, fmt.Errorf("brief: bad index mapping: %w", err)
-		}
-	} else {
-		// _source lives in yogadb; bleve need not store fields.
-		im.StoreDynamic = false
-	}
-	if err := im.Validate(); err != nil {
-		return nil, fmt.Errorf("brief: invalid index mapping: %w", err)
-	}
-	// bleve's default date detection, bounded in length (dateparse.go).
-	// Only the parser in use changes, not the stored mapping: dates parse
-	// as before.
-	if im.DefaultDateTimeParser == optional.Name {
-		im.DefaultDateTimeParser = boundedDateParserName
-	}
-	return im, nil
 }
 
 // OpenShard opens (or creates) a replica.
@@ -357,38 +308,21 @@ func OpenShard(cfg ShardConfig) (*Shard, error) {
 	return s, nil
 }
 
-func (s *Shard) bleveDir() string {
+func (s *Shard) goardexDir() string {
 	if s.cfg.Dir == "" {
 		return ""
 	}
-	return filepath.Join(s.cfg.Dir, "bleve")
+	return filepath.Join(s.cfg.Dir, "goardex")
 }
 
-// openIndex opens or creates the bleve index; caller holds imu or is in
+// openIndex opens or creates the Goardex index; caller holds imu or is in
 // construction.
 func (s *Shard) openIndex() error {
-	p := s.bleveDir()
-	var err error
-	if p != "" {
-		if _, statErr := os.Stat(p); statErr == nil {
-			s.idx, err = bleve.Open(p)
-		} else {
-			s.idx, err = bleve.NewUsing(p, s.im, scorch.Name, scorch.Name, nil)
-		}
-	} else {
-		s.idx, err = bleve.NewUsing("", s.im, scorch.Name, scorch.Name, nil)
-	}
+	ix, seq, err := openShardIndex(s.goardexDir(), s.meta.LCP)
 	if err != nil {
 		return err
 	}
-	seq := uint64(0)
-	if b, err := s.idx.GetInternal([]byte(briefSeqKey)); err == nil && len(b) > 0 {
-		fmt.Sscanf(string(b), "%d", &seq)
-	}
-	// bleve can only be behind yogadb; never trust it to be ahead.
-	if seq > s.meta.LCP {
-		seq = 0
-	}
+	s.idx = ix
 	s.indexed.Store(seq)
 	return nil
 }
@@ -592,7 +526,7 @@ func (s *Shard) FoundOps() { s.lostOps.Store(false) }
 // Key returns the shard key.
 func (s *Shard) Key() ShardKey { return s.cfg.Key }
 
-// Indexed is the highest seq reflected in the bleve index.
+// Indexed is the highest seq reflected in the Goardex index.
 func (s *Shard) Indexed() uint64 { return s.indexed.Load() }
 
 // rlockDB takes dbmu shared for a read of the store, unless the shard is
@@ -1472,8 +1406,8 @@ func (s *Shard) ResetForCopy(sess *Session) error {
 	if err != nil {
 		return err
 	}
-	s.idx.Close()
-	if p := s.bleveDir(); p != "" {
+	s.idx = nil
+	if p := s.goardexDir(); p != "" {
 		os.RemoveAll(p)
 	}
 	s.indexed.Store(0)
@@ -1596,8 +1530,8 @@ func (s *Shard) reindexAll(sess *Session) error {
 	logWarnf("brief: shard %s/%d: its index is at seq %d and its op log begins at %d: indexing its documents anew",
 		m.Index, m.Shard, at, m.OplogLow)
 	s.mu.Lock() // openIndex reads the meta
-	s.idx.Close()
-	if p := s.bleveDir(); p != "" {
+	s.idx = nil
+	if p := s.goardexDir(); p != "" {
 		os.RemoveAll(p)
 	}
 	s.indexed.Store(0)
@@ -1618,14 +1552,14 @@ func (s *Shard) rebuildIndexLocked(sess *Session) error {
 		if err != nil {
 			return err
 		}
-		b := s.idx.NewBatch()
+		b := &indexBatch{seq: s.idx.seq}
 		for i := range docs {
 			if err := s.indexDoc(b, &docs[i]); err != nil {
 				return err
 			}
 		}
 		if !more {
-			b.SetInternal([]byte(briefSeqKey), []byte(fmt.Sprint(lcp)))
+			b.seq = lcp
 		}
 		if err := s.idx.Batch(b); err != nil {
 			return err
@@ -1641,7 +1575,7 @@ func (s *Shard) rebuildIndexLocked(sess *Session) error {
 	return nil
 }
 
-func (s *Shard) indexDoc(b *bleve.Batch, d *DocRec) error {
+func (s *Shard) indexDoc(b *indexBatch, d *DocRec) error {
 	if d.FileError != "" {
 		warnFileErr(d.ID, d.FileError) // indexed by title, url and path only
 	}
@@ -1660,15 +1594,11 @@ func (s *Shard) indexDoc(b *bleve.Batch, d *DocRec) error {
 			return err
 		}
 	}
-	doc := esBleveDoc(d.ID, src, em.fieldsFor(src))
-	if !allFieldOff(s.im) {
-		// the index asked for _all (index.brief.all_field)
-		doc.AddField(document.NewCompositeFieldWithIndexingOptions("_all", true, nil, nil, index.IndexField))
-	}
-	return b.IndexAdvanced(doc)
+	b.rows = append(b.rows, indexDocument(d.ID, src, em.fieldsFor(src), s.im.All))
+	return nil
 }
 
-// reindexAfterRewrite brings bleve in line after a rollback: the ids whose
+// reindexAfterRewrite brings Goardex in line after a rollback: the ids whose
 // state changed are re-indexed from d/ now, and the indexer restarts from r.
 func (s *Shard) reindexAfterRewrite(sess *Session, affected map[string]bool, r uint64) {
 	s.imu.Lock()
@@ -1676,19 +1606,19 @@ func (s *Shard) reindexAfterRewrite(sess *Session, affected map[string]bool, r u
 	if s.indexed.Load() > r {
 		s.indexed.Store(r)
 	}
-	b := s.idx.NewBatch()
+	b := new(indexBatch)
 	for id := range affected {
 		d, err := s.getToIndex(sess, id)
 		if err != nil {
 			continue
 		}
 		if d == nil {
-			b.Delete(id)
+			b.rows = append(b.rows, indexRow{id: id})
 		} else {
 			s.indexDoc(b, d)
 		}
 	}
-	b.SetInternal([]byte(briefSeqKey), []byte(fmt.Sprint(s.indexed.Load())))
+	b.seq = s.indexed.Load()
 	if err := s.idx.Batch(b); err != nil {
 		s.indexFailed(err)
 	}
@@ -1771,7 +1701,7 @@ func (s *Shard) indexOnce(sess *Session) (bool, error) {
 	if err != nil || len(ops) == 0 {
 		return false, err
 	}
-	b := s.idx.NewBatch()
+	b := new(indexBatch)
 	seen := map[string]bool{}
 	for i := len(ops) - 1; i >= 0; i-- {
 		id := ops[i].DocID
@@ -1784,13 +1714,13 @@ func (s *Shard) indexOnce(sess *Session) (bool, error) {
 			return false, err
 		}
 		if d == nil {
-			b.Delete(id)
+			b.rows = append(b.rows, indexRow{id: id})
 		} else if err := s.indexDoc(b, d); err != nil {
 			return false, err
 		}
 	}
 	last := ops[len(ops)-1].Seq
-	b.SetInternal([]byte(briefSeqKey), []byte(fmt.Sprint(last)))
+	b.seq = last
 	if err := s.idx.Batch(b); err != nil {
 		return false, err
 	}
@@ -1831,7 +1761,10 @@ func (s *Shard) WaitIndexed(ctx context.Context, seq uint64) error {
 func (s *Shard) DocCount() (uint64, error) {
 	s.imu.Lock()
 	defer s.imu.Unlock()
-	return s.idx.DocCount()
+	if s.idx == nil {
+		return 0, ErrClosed
+	}
+	return uint64(s.idx.view.count), nil
 }
 
 // Close persists meta and closes storage.
@@ -1853,7 +1786,7 @@ func (s *Shard) Close() error {
 		s.mu.Unlock()
 		s.wg.Wait()
 		s.imu.Lock()
-		s.idx.Close()
+		s.idx = nil
 		s.imu.Unlock()
 		// readers outside the wait group hold dbmu shared and check
 		// isClosed under it (rlockDB), so none is inside the store now

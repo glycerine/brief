@@ -14,7 +14,7 @@ import (
 // string without escapes aliases raw rather than being copied, and one
 // with escapes is unquoted once, so raw must not change while the map
 // is in use: the indexer's sources are its own (a fresh copy from the
-// store, a file it read, or a body a replica was sent), and bleve copies
+// store, a file it read, or a body a replica was sent), and Goardex copies
 // what it keeps.
 //
 // A source the one-pass walk does not read as they would (not one JSON

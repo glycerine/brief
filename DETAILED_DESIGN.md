@@ -22,7 +22,7 @@ Development method (BDD), per sub-system:
 Test suite budget: the whole `go test ./tube/brief_full_text_search/...`
 must stay fast (target < 20 s, `-race` < 60 s). Unit tests use the
 in-memory control plane, the in-memory transport, yogadb `NoDisk`, and
-in-memory scorch (`path == ""`). Only a handful of tests touch disk or
+in-memory Goardex (`path == ""`). Only a handful of tests touch disk or
 real rpc_hybrid sockets.
 
 ---
@@ -35,7 +35,7 @@ real rpc_hybrid sockets.
 | M2 | TLA+ model of the index lifecycle (planner + CAS appliers) | `tla/BriefPlacement.tla` | TLC: `ReadyIsServable`, `SingleHome`, `MapIsLive`; liveness `CreateCompletes`, `DeleteCompletes` (§1.4) | racing and stale controllers that stop between CASes; **found 3 bugs** in the appliers, FIXED (§16) | DONE (§1.4) |
 | 1 | Routing and copyset placement (pure) | `routing.go`, `copyset.go` | `routing_test.go`, `copyset_test.go` | `TestBuildCopysets_RandomClustersProperty`, loss-probability table | DONE |
 | 2 | Control-plane records and store | `records.go`, `ctlplane.go`, `memctl.go` | `ctlplane_test.go`, `records_test.go` | fault injection; one conformance suite, including concurrency drives (6 racing creates -> 1 winner; 32 racing increments -> none lost), run against Mem, File and a real 3-node Tube cluster (`tubectl_test.go`) | DONE |
-| 3 | Shard storage: yogadb doc store + oplog + bleve indexer | `shard.go` | `shard_test.go` | `shard_drive_test.go` (random ops vs. a model, random divergence then resync, large docs, strange ids, use-after-close) | DONE |
+| 3 | Shard storage: yogadb doc store + oplog + Goardex indexer | `shard.go` | `shard_test.go` | `shard_drive_test.go` (random ops vs. a model, random divergence then resync, large docs, strange ids, use-after-close) | DONE |
 | 4 | Transport | `transport.go`, `rpctransport.go` | `transport_test.go`, `rpctransport_test.go` | partitions, drops, cancel; a full cluster over TCP | DONE |
 | 5 | Replication: primary pumps, backup apply, resync, copy, shrink/join | `replication.go` | `replication_test.go` | chaos drive (12); a mutation check of the ack rule | DONE |
 | 6 | Node: replica lifecycle, placement cache, RPC handlers | `node.go` | `cluster_test.go` | chaos drive (12): restarts on the same data dir | DONE |
@@ -278,7 +278,7 @@ writes through it.
 
 ## 5. Shard storage (`shard.go`, `oplog.go`, `indexer.go`)
 
-One `*Shard` per replica: a yogadb `FlexDB` and a bleve index.
+One `*Shard` per replica: a yogadb `FlexDB` and a Goardex index.
 
 ### 5.1 yogadb layout
 
@@ -324,7 +324,7 @@ transaction, so a crash leaves them consistent.
 ### 5.2 API
 
 ```go
-func OpenShard(cfg ShardConfig) (*Shard, error)  // Dir=="" → NoDisk + in-memory scorch
+func OpenShard(cfg ShardConfig) (*Shard, error)  // Dir=="" → NoDisk + in-memory Goardex
 func (s *Shard) Meta() ShardMeta
 // Primary path: assign seqnos from LCP+1, compute results (versions,
 // if_seq_no checks, partial update merge), apply, persist. Returns per-op results.
@@ -336,7 +336,6 @@ func (s *Shard) Resync(term int64, from uint64, ops []OpRec, gcp uint64) error
 func (s *Shard) ResyncPoint(primaryGCP uint64) uint64 // k = min(primaryGCP, GCP, LCP)
 func (s *Shard) OpsFrom(from uint64, maxOps int, maxBytes int) ([]OpRec, error)
 func (s *Shard) Get(id string) (*DocRec, error)
-func (s *Shard) Search(ctx, req *bleve.SearchRequest) (*bleve.SearchResult, error)
 func (s *Shard) WaitIndexed(ctx, seq uint64) error
 func (s *Shard) SetGCP(g uint64); func (s *Shard) Truncate(keepAbove uint64)
 // Full copy (donor side): pages of d/* after a key; (taker side): reset + install.
@@ -349,10 +348,10 @@ func (s *Shard) ResetForCopy() error; func (s *Shard) InstallDocs(...); func (s 
 A goroutine per shard, woken by a channel after each apply. It reads ops
 `(indexedSeq, LCP]` from `o/*` (in pages), collapses them per doc id,
 reads the doc's **current** `d/` state (indexing current state makes the
-indexer idempotent and correct after rollback), and issues one bleve batch
-with `SetInternal("brief-seq", lastSeq)`. Rollback and full copy call
-`Reindex(docIDs)` / `RebuildIndex()` synchronously before returning, and
-reset `indexedSeq`. On open, `indexedSeq = GetInternal("brief-seq")`.
+indexer idempotent and correct after rollback), and builds one Goardex
+segment for the batch. The manifest stores the indexed sequence number
+alongside the segment list. Rollback reindexes affected ids and full copy
+rebuilds the index from the transferred documents.
 
 Op-log truncation keeps `o/*` above `min(GCP, indexedSeq, retentionFloor)`
 minus `KeepOps` (default 10 000) so that briefly-lagging backups catch up
@@ -932,7 +931,7 @@ token of another incarnation.
 `CopyBegin{CopyLCP = S}` (taker resets to an empty store at a new
 incarnation) → `CopyDocs` pages of `d/*` read with short yogadb `View`s →
 `CopyEnd{S, GCP}`: taker sets `LCP = S`, `GCP = min(GCP, S)`,
-`OplogLow = S+1`, `SyncedTerm = Term`, rebuilds bleve. The primary holds a
+`OplogLow = S+1`, `SyncedTerm = Term`, rebuilds Goardex. The primary holds a
 retention floor at `S+1` for the pump, so ops after S are kept and are
 then appended normally; replaying ops `> S` over pages that already
 reflect some of them converges, because ops are whole-document
@@ -1044,13 +1043,13 @@ Implementation notes (DONE):
   error, next replica. Then fetch `_source` for the page with `get`
   grouped by the node that answered.
 - Leaf wire format: hits `{id, score, sort, fragments, fields}`, total,
-  max score, facets (bleve facet results JSON), so no `error` interfaces
+  max score, facets (aggregation partials), so no `error` interfaces
   cross the wire.
 
 ## 12. HTTP API and web demo (`httpapi.go`, `webdemo.go`)
 
 Endpoints of ARCHITECTURE §13 (subset): index create/delete/list, doc
-put/get/delete, `_bulk` (NDJSON), `_search` (bleve query JSON or `q=`
+put/get/delete, `_bulk` (NDJSON), `_search` (OpenSearch query JSON or `q=`
 query-string), `/_cat/nodes|copysets|shards`, `/_cluster/health`.
 
 `brief webdemo` serves a single-page "search engine" (search box, result
@@ -1096,16 +1095,16 @@ behavioral test file; names state the behavior.
   `_CreateOpTypeRejectsExisting`.
 - `TestShard_SearchFindsIndexedDocAfterWaitIndexed`.
 - `TestShard_ReopenRecoversDocsOplogAndMeta` (disk, t.TempDir).
-- `TestShard_IndexerCatchesUpAfterReopen` (bleve behind oplog).
+- `TestShard_IndexerCatchesUpAfterReopen` (Goardex behind oplog).
 - `TestShard_ApplyReplicaSkipsDuplicatesAndRejectsGaps`.
 - `TestShard_ResyncRollsBackAboveKAndInstallsSuffixAtomically`
   (before-images restore prior docs; deleted docs come back; created docs
-  vanish; bleve agrees after).
+  vanish; Goardex agrees after).
 - `TestShard_ResyncPointIsMinOfPrimaryGCPOwnGCPAndLCP`.
 - `TestShard_TruncateKeepsWindowAndNeverAboveGCPOrIndexed`.
 - `TestShard_FullCopyPagesAndInstall` (+ replay of ops > S converges).
 - Model-based randomized test: a random sequence of
-  index/delete/update/rollback; compare `d/*` with a map model and bleve
+  index/delete/update/rollback; compare `d/*` with a map model and Goardex
   search results with the model.
 
 ### 13.4 Replication (`replication_test.go`) — 3 shard replicas on MemNetwork, MemControlPlane
@@ -1185,7 +1184,7 @@ behavioral test file; names state the behavior.
 - `TestCluster_TubeQuietUnderIngest` (control-plane writes during 10k-doc
   ingest == 0 apart from lease renewals).
 - `TestCluster_SearchPaginationSortFacetsAcrossShards` (merged results
-  equal a single-index bleve oracle).
+  equal a single-index Goardex oracle).
 
 HTTP test drive (`httpapi_drive_test.go`) — DONE:
 - `TestHTTPDrive_MalformedAndEdgeRequests`: 30 malformed or edge
@@ -1269,8 +1268,8 @@ node, controller, coordinator, transport and CLI stages were green.
 
 ### 15.1 Design (as built)
 
-Only the yogadb document store is copied. bleve is rebuilt locally by the
-taker (the same `rebuild_index_locally` choice as the page copy). A bleve
+Only the yogadb document store is copied. Goardex is rebuilt locally by the
+taker (the same `rebuild_index_locally` choice as the page copy). A Goardex
 index is derived data and its segment files differ per node, so shipping
 it would mostly send bytes the taker can recompute.
 
@@ -1295,11 +1294,11 @@ replica has a `FileCopier` and an on-disk shard:
 5. `KindFileEnd{CopyLCP}`. The taker runs `Shard.InstallDocStore`:
    - It reads the image's ShardMeta and refuses a different
      index/shard/UUID, leaving the store untouched.
-   - Under imu, mu and dbmu it closes bleve and yogadb, renames
+   - Under imu, mu and dbmu it closes Goardex and yogadb, renames
      live -> prev and staging -> live, then reopens. If the image does not
      open, it puts prev back.
    - It sets meta (`SyncedTerm` = copy term, `LCP` = image LCP, GCP
-     clamped), wipes bleve and rebuilds it.
+     clamped), wipes Goardex and rebuilds it.
    - It checks image LCP == CopyLCP.
 6. The primary records the peer synced at the image LCP. The ordinary
    append stream replays the rest.
@@ -1895,7 +1894,7 @@ Files:
 | `es_script.go`, `es_painless.go` | Painless (§20.7) |
 | `os_ism.go`, `os_ism_run.go`, `os_obs.go` | the ISM and observability plugin APIs |
 | `highlight.go`, `os_highlight.go` | highlighting (the unified highlighter's passages and scoring; native `<mark>`) |
-| `es_bleve_doc.go`, `es_ixview.go`, `es_prune.go` | ES documents indexed into bleve as the evaluator sees them; the shard phase's view of bleve; candidate pruning |
+| `es_goardex_doc.go`, `es_ixview.go`, `es_prune.go` | ES documents indexed into Goardex as the evaluator sees them; the shard phase's view of Goardex; candidate pruning |
 | `os_list.go`, `os_cat_more.go`, `os_cat_more_cols.go` | `_list/*` and the further `_cat` APIs |
 | `os_search_pipeline.go` | search pipelines |
 | `os_reports.go`, `os_reports_run.go` | the reports-scheduler plugin |
@@ -2007,20 +2006,19 @@ mostly keyword-typed corpus) as well as over user data. Each kind of field must 
 - dates go through date math;
 - an unmapped field matches nothing.
 
-bleve's own query DSL does not mean what OpenSearch's does. So the API
-layer has its **own exact evaluator**: a pure Go
+Brief implements OpenSearch semantics in its own exact evaluator, a pure Go
 function of (document `_source`, ES mapping, query). The same code runs
 on the shard (filtering, aggregating) and the coordinator (sorting,
 merging). Steps:
 
 1. **Shard phase:** an RPC per shard, sent to the primary, or to the
    node holding a PIT.
-   1. Take a view of the shard's bleve index (`esIxView`, below).
-   2. If the search wants no hits (`size: 0`) and bleve answers its
-      query exactly (`es_exact.go`), the matches are a set of bleve
+   1. Take a view of the shard's Goardex index (`esIxView`, below).
+   2. If the search wants no hits (`size: 0`) and Goardex answers its
+      query exactly (`es_exact.go`), the matches are a set of Goardex
       document numbers: the count is the set's, the aggregations are
       collected from doc values, and no source is read.
-   3. Otherwise read the candidates bleve's postings allow, from the
+   3. Otherwise read the candidates Goardex's postings allow, from the
       store, and evaluate the query. BM25 for `match`-family clauses
       uses shard-local statistics (the default `query_then_fetch`).
    4. Return the count and the shard's top `from+size` by the sort,
@@ -2034,50 +2032,49 @@ merging). Steps:
    filtering, `fields`, `seq_no_primary_term`, `version`, `sort`
    values, `pit_id`).
 
-Visibility: the shard phase first waits until the shard's bleve index
+Visibility: the shard phase first waits until the shard's Goardex index
 covers every write committed so far (`WaitIndexed` to the LCP), then
 reads the store. Every acknowledged write is therefore searchable once
 the shard has indexed it; `refresh` (including `wait_for`) and
 `_refresh` need not wait. A write racing a search may or may not be
 seen.
 
-Indexing. Nothing is kept per replica beyond the store and bleve. A
-shard of an index with an ES definition indexes each document into
-bleve as the evaluator sees it (`esBleveDoc`):
+Indexing. Each Goardex segment declares physical columns for the fields
+present in its batch (`goardex_index.go`). Brief maps each document
+with `indexDocument` in `es_goardex_doc.go`.
 
-- each mapped field's values as the mapping converts them;
-- a text field's by the evaluator's own analyzer (`analyze`, as a
-  chunkable bleve tokenizer), with frequencies and the field's length
-  (its norm), no locations;
-- any other field's distinct values a term each (a value over 256 bytes
-  as one shared term); numbers and dates also as numbers, for ranges;
-- a keyword, number, date or boolean field's values, in order with
-  duplicates, as one doc value of a field of its own that has no terms
-  (the zapx fork's `DocValueField`); and a marker, so a document
-  indexed before doc values existed is read from its source instead.
+- A keyword dictionary holds each field's distinct terms. Text uses the
+  same analyzer as the evaluator. Other fields use converted values,
+  with one shared candidate term for values over 256 bytes.
+- A stored vector per text field gives the length, term frequencies
+  and delta-coded positions. Phrase checks on arrays and fields over
+  1 MiB use the source.
+- A numeric column supports range filters on numbers and dates.
+- Stored doc values for keywords, numbers, dates and booleans preserve
+  order and duplicates for aggregations.
 
 As in OpenSearch, a mapping change applies to documents indexed after
 it (a multi-field added, a field mapped under `dynamic: false`): those
 already indexed are not re-indexed, and `_update_by_query` re-indexes
-them. A field is read from bleve only if the shard's mappings have it
+them. A field is read from Goardex only if the shard's mappings have it
 as the request's do.
 
-Searching. A search's view is a bleve snapshot, from which come:
+Searching. A search's view is a Goardex snapshot, from which come:
 
 - the field statistics (documents with the field and their total
-  length: the field lengths section of the zapx fork), `docFreq` (a
+  length, maintained across updates and merges), `docFreq` (a
   term's postings) and phrase-prefix expansion (the field dictionary),
   without a pass over the documents;
-- a candidate superset (bleve document numbers) for `term`, `terms`,
+- a candidate superset (Goardex document numbers) for `term`, `terms`,
   `match`, `match_phrase`, `match_phrase_prefix`, `multi_match` and
   `bool`/`constant_score` over them;
 - a candidate's term frequency and field length, for BM25, from the
-  postings, when bleve holds the candidate's current version: scoring
-  tokenizes only phrase and prefix candidates;
+  stored vector when Goardex holds the current version, with source
+  evaluation for unsupported cases;
 - exact sets, for `match_all`, `match_none`, `term`/`terms` on a plain
   keyword field, `range` on a number or date, and `bool`/
   `constant_score` over them;
-- `_shard_doc` positions, from the sorted `_id` dictionary.
+- `_shard_doc` positions, from the sorted live keys.
 
 Candidates' sources are read from the store and decoded through a
 node-wide cache of decoded sources (least recently used out, at most
@@ -2101,7 +2098,7 @@ its values (HDR percentiles, MAD). A response is rendered from a part.
 Parts of one aggregation merge. When every aggregation of a search is
 of these kinds (pipelines aside, which run on the merged result), each
 shard collects over its matches, in id order (or, from an exact set,
-bleve's order), and sends its parts; the coordinator merges them shard
+Goardex's order), and sends its parts; the coordinator merges them shard
 by shard and renders once. Buckets are exact, not cut to a shard size.
 A shard that cannot collect (an aggregation's error) says so, and the
 coordinator aggregates every match's document, reporting the error as
@@ -2110,7 +2107,7 @@ it always has. Scripted aggregations, `top_hits`, `composite`,
 mappings and `min_score` searches aggregate documents at the
 coordinator.
 
-Cost. Indexing 100 MB of text: 39.1x allocated, 4.9x peak heap, 171 MB
+Historical cost with Bleve. Indexing 100 MB of text: 39.1x allocated, 4.9x peak heap, 171 MB
 on disk; four searches: 0.02x peak, nothing left live
 (`TestMemCorpus`). A dashboard search (`size: 0`, a filtered
 `date_histogram` with `avg`, `terms`, `stats`, `cardinality`) over a
@@ -2122,7 +2119,7 @@ times the shard's size, for as long as the replica was open.
 Point in time (shared with status-board row 17):
 
 - At open, on the shard's primary, the PIT records per shard (node,
-  S = the primary's LCP, store generation), and pins a bleve snapshot
+  S = the primary's LCP, store generation), and pins a Goardex snapshot
   covering S (the seq it covers, at least S, becomes the PIT's). S is
   the LCP, not the GCP: right after a failover the new primary's GCP
   lags the last writes the old one acknowledged, and a PIT at the GCP
@@ -2504,7 +2501,7 @@ with the same source; that is the intended granularity.)
 
 `name, uuid, state, reason, start/end ms, include_global_state, partial,
 indices[], failures[], shards{total,failed,successful}` and, per index:
-`{name, uuid, shards, mapping (bleve), es (esIndexDef JSON: mappings,
+`{name, uuid, shards, mapping (shard options), es (esIndexDef JSON: mappings,
 settings), aliases {alias: props}, shard[]: {shard, seq, docs, bytes,
 blobs[], node, failure}}`.
 

@@ -348,7 +348,7 @@ type IndexMeta struct {
 	UUID     string     `json:"uuid" zid:"1"`
 	Shards   int        `json:"shards" zid:"2"`
 	Replicas int        `json:"replicas" zid:"3"`
-	Mapping  []byte     `json:"mapping,omitempty" zid:"4"` // bleve IndexMapping JSON; empty = default
+	Mapping  []byte     `json:"mapping,omitempty" zid:"4"` // shard index options JSON; empty = default
 	State    IndexState `json:"state" zid:"5"`
 	Created  time.Time  `json:"created" zid:"6"`
 	// ES is the index's Elasticsearch definition (esIndexDef JSON):
@@ -424,7 +424,7 @@ type NodeRec struct {
 	Info    NodeInfo  `json:"info" zid:"0"`
 	Started time.Time `json:"started" zid:"1"`
 	// Host and DataDir: where the node keeps its shards' documents and
-	// bleve indexes ("" DataDir: in memory), so that they can be found
+	// Goardex indexes ("" DataDir: in memory), so that they can be found
 	// (and wiped) after the node or its host restarts.
 	Host    string `json:"host,omitempty" zid:"2"`
 	DataDir string `json:"data_dir,omitempty" zid:"3"`

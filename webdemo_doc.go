@@ -11,8 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/glycerine/bleve/v2/analysis"
 )
 
 // The web demo's document view: GET /doc?index=I&id=D&q=Q[&page=P]
@@ -29,14 +27,17 @@ import (
 // offsets, so the marks land on the original text unchanged.
 
 // demoAnalyzer is the analyzer of an index of files' text (english).
-func demoAnalyzer() analysis.Analyzer { return esOffsetAnalyzer{esAnalyzers["english"]} }
+func demoAnalyzer() esOffsetAnalyzer { return esOffsetAnalyzer{esAnalyzers["english"]} }
 
-// esOffsetAnalyzer is an ES analyzer as a bleve analyzer whose tokens
-// carry where they are in the input (byte offsets); stop words are left
-// out.
+// The demo marks byte ranges in the original text.
+type offsetToken struct {
+	Term       string
+	Start, End int
+}
+
 type esOffsetAnalyzer struct{ a *esAnalyzer }
 
-func (o esOffsetAnalyzer) Analyze(input []byte) analysis.TokenStream {
+func (o esOffsetAnalyzer) Analyze(input []byte) []offsetToken {
 	var rs []rune
 	var offs []int // the byte offset of each rune, and of the end
 	for i, r := range string(input) {
@@ -44,12 +45,12 @@ func (o esOffsetAnalyzer) Analyze(input []byte) analysis.TokenStream {
 		offs = append(offs, i)
 	}
 	offs = append(offs, len(input))
-	var ts analysis.TokenStream
-	for k, t := range o.a.spans(rs) {
+	var ts []offsetToken
+	for _, t := range o.a.spans(rs) {
 		if t.Term == esStopGap {
 			continue
 		}
-		ts = append(ts, &analysis.Token{Term: []byte(t.Term), Start: offs[t.Start], End: offs[t.End], Position: k + 1, Type: analysis.AlphaNumeric})
+		ts = append(ts, offsetToken{Term: t.Term, Start: offs[t.Start], End: offs[t.End]})
 	}
 	return ts
 }
@@ -68,10 +69,10 @@ func (m termMatcher) match(tok string) bool {
 	return tok == m.term
 }
 
-// docQueryTerms turns a bleve query string into the analyzed terms to
+// docQueryTerms turns a query string into the analyzed terms to
 // highlight. Operators, excluded (-) clauses and field prefixes are dropped
 // as in queryTerms; fuzziness (~N) and boosts (^N) are ignored.
-func docQueryTerms(q string, a analysis.Analyzer) []termMatcher {
+func docQueryTerms(q string, a esOffsetAnalyzer) []termMatcher {
 	var out []termMatcher
 	seen := map[termMatcher]bool{}
 	for _, tok := range strings.Fields(q) {
@@ -92,7 +93,7 @@ func docQueryTerms(q string, a analysis.Analyzer) []termMatcher {
 		tok = strings.Trim(tok, "*?")
 		toks := a.Analyze([]byte(tok))
 		for i, t := range toks {
-			m := termMatcher{term: string(t.Term), prefix: prefix && i == len(toks)-1}
+			m := termMatcher{term: t.Term, prefix: prefix && i == len(toks)-1}
 			if m.term == "" || seen[m] {
 				continue
 			}
@@ -108,14 +109,14 @@ type span struct{ start, end int }
 
 // matchSpans analyzes text and returns the byte ranges of tokens matching
 // any of terms, in text order.
-func matchSpans(text string, terms []termMatcher, a analysis.Analyzer) []span {
+func matchSpans(text string, terms []termMatcher, a esOffsetAnalyzer) []span {
 	if len(terms) == 0 {
 		return nil
 	}
 	var out []span
 	for _, t := range a.Analyze([]byte(text)) {
 		for _, m := range terms {
-			if m.match(string(t.Term)) {
+			if m.match(t.Term) {
 				if n := len(out); n == 0 || t.Start >= out[n-1].end {
 					out = append(out, span{t.Start, t.End})
 				}
@@ -362,7 +363,7 @@ var docTmpl = template.Must(template.New("doc").Funcs(template.FuncMap{
 // indexAnalyzer is the analyzer of the index's body field (see the
 // comment on demoAnalyzer), from its ES mapping on the backend; english
 // if that cannot be read, standard if the field names none.
-func (d *webDemo) indexAnalyzer(index string) analysis.Analyzer {
+func (d *webDemo) indexAnalyzer(index string) esOffsetAnalyzer {
 	resp, err := d.client.Get(fmt.Sprintf("%s/%s/_mapping", d.backend, url.PathEscape(index)))
 	if err != nil {
 		return demoAnalyzer()

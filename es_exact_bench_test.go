@@ -8,7 +8,7 @@ import (
 )
 
 // A dashboard's size-0 search with aggregations over a shard of 20000
-// documents: from bleve alone (an exact set, doc values), and from the
+// documents: from Goardex alone (an exact set, doc values), and from the
 // documents (evaluated, decoded, aggregated), as before.
 func BenchmarkES_DashboardAggs(b *testing.B) {
 	sess := NewSession() // this goroutine's
@@ -29,6 +29,9 @@ func BenchmarkES_DashboardAggs(b *testing.B) {
 		}
 	}
 	ctx := context.Background()
+	if err := s.WaitIndexed(ctx, s.Meta().LCP); err != nil {
+		b.Fatal(err)
+	}
 	now := time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC).UnixMilli()
 	qb := []byte(`{"bool":{"filter":[{"range":{"ts":{"gte":"2026-03-02"}}},{"terms":{"tag":["a","b","c"]}}]}}`)
 	ab := []byte(`{"days":{"date_histogram":{"field":"ts","fixed_interval":"1d"},"aggs":{"p":{"avg":{"field":"price"}}}},
@@ -38,10 +41,10 @@ func BenchmarkES_DashboardAggs(b *testing.B) {
 		b.Fatal(err)
 	}
 	theSourceCache.dropShard(s)
-	for _, bleveAlone := range []bool{true, false} {
+	for _, goardexAlone := range []bool{true, false} {
 		name := "documents"
-		if bleveAlone {
-			name = "bleve"
+		if goardexAlone {
+			name = "goardex"
 		}
 		b.Run(name, func(b *testing.B) {
 			sess := NewSession() // this goroutine's
@@ -56,9 +59,9 @@ func BenchmarkES_DashboardAggs(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				if bleveAlone {
+				if goardexAlone {
 					if _, ok := exactScan(sess, c, &ESScanRPC{Shard: ShardKey{"c", 0}, Query: qb, Now: now, Aggs: ab}, v); !ok {
-						b.Fatal("bleve did not answer")
+						b.Fatal("goardex did not answer")
 					}
 				} else {
 					hits := c.evalView(sess, "c", v, 0)

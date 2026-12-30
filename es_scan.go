@@ -14,8 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	index "github.com/blevesearch/bleve_index_api"
 )
 
 // The shard phase of the ES search executor (DETAILED_DESIGN §20.5): scan
@@ -34,21 +32,13 @@ type esLocalPit struct {
 	gen    uint64
 	ttl    time.Duration
 	expiry time.Time
-	// r: the shard's bleve index pinned at seq (nil: the shard has no
+	// r: the shard's Goardex index pinned at seq (nil: the shard has no
 	// ES definition, or it could not be pinned): searches under the PIT
 	// read it (pitViewOf)
-	r index.IndexReader
+	r *indexView
 	// cursor: a scroll's remaining matches on this shard (es_scroll.go);
 	// nil for a PIT that is not a scroll's
 	cursor *esScrollCursor
-}
-
-// release lets go of the pinned snapshot.
-func (p *esLocalPit) release() {
-	if p.r != nil {
-		p.r.Close()
-		p.r = nil
-	}
 }
 
 type esLocalPits struct {
@@ -71,7 +61,6 @@ func (n *Node) sweepPits() {
 	}
 	n.pits.mu.Unlock()
 	for i, p := range dead {
-		p.release()
 		if lr := n.local(p.key); lr != nil {
 			lr.sh.UnpinOps(ids[i])
 		}
@@ -115,12 +104,9 @@ func esPitShard(ctx context.Context, n *Node, lr *localReplica, q *ESPitRPC) (*E
 		return &ESPitResp{ID: id, Found: true}, nil
 	}
 	n.pits.mu.Lock()
-	p, found := n.pits.m[q.ID]
+	_, found := n.pits.m[q.ID]
 	delete(n.pits.m, q.ID)
 	n.pits.mu.Unlock()
-	if found {
-		p.release()
-	}
 	if found {
 		lr.sh.UnpinOps(q.ID)
 	}

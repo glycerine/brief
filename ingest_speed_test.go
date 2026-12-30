@@ -196,13 +196,15 @@ func TestIngestSpeed(t *testing.T) {
 		rest := send(url, url, ix.b.reqs).Sub(t0)
 		acked := time.Since(t0)
 		post(base+"/"+ix.name+"/_refresh", nil, "application/json")
-		d := time.Since(t0)
+		// _refresh returns immediately and a bare match_all count uses
+		// YogaDB. Wrap it in a filter so esScanShard pins the index
+		// after it reaches the final checkpoint on each shard.
 		var c struct{ Count int }
-		json.Unmarshal(post(base+"/"+ix.name+"/_count", []byte(`{}`), "application/json"), &c)
+		json.Unmarshal(post(base+"/"+ix.name+"/_count", []byte(`{"query":{"bool":{"filter":[{"match_all":{}}]}}}`), "application/json"), &c)
 		if c.Count != n {
 			t.Fatalf("brief %s: %d documents searchable, want %d", ix.name, c.Count, n)
 		}
-		report(ix.label, d, rest, acked)
+		report(ix.label, time.Since(t0), rest, acked)
 	}
 	// on disk: each index's shard directories once persisting and
 	// merging settle (the segments on disk hold the n documents,

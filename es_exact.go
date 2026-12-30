@@ -6,18 +6,15 @@ package brief
 // See the header of es_http.go.
 
 import (
-	"context"
 	"math"
-	"sort"
 	"strconv"
 	"strings"
 
-	bsearch "github.com/glycerine/bleve/v2/search"
-	"github.com/glycerine/bleve/v2/search/searcher"
+	"github.com/jpg/goardex"
 )
 
 // Exact sets (DETAILED_DESIGN §20.5): the documents a query matches,
-// from a view's postings alone, for a query bleve answers exactly:
+// from a view's postings alone, for a query Goardex answers exactly:
 // match_all and match_none; term and terms on a keyword field (no
 // normalizer, case sensitive, a value of at most esKeywordMax bytes);
 // range on a number or date; bool and constant_score over these (a
@@ -26,7 +23,7 @@ import (
 // is the set's, its aggregations come from doc values (es_dv_rows.go).
 
 // exactSet returns the view's documents q (query JSON) matches, as
-// bleve document numbers, ascending; false if bleve cannot say exactly.
+// goardex document numbers, ascending; false if Goardex cannot say exactly.
 func (v *esIxView) exactSet(q any, e *esEnv) ([]int32, bool) {
 	if v.r == nil {
 		return nil, false
@@ -111,27 +108,14 @@ func onlyKeys(m map[string]any, keys ...string) bool {
 
 // allNums is every document of the view.
 func (v *esIxView) allNums() ([]int32, bool) {
-	dr, err := v.r.DocIDReaderAll()
-	if err != nil {
-		return nil, false
-	}
-	defer dr.Close()
 	out := make([]int32, 0, v.n)
-	for {
-		id, err := dr.Next()
-		if err != nil {
-			return nil, false
+	for _, p := range v.r.parts {
+		for i, hidden := range p.hidden {
+			if !hidden {
+				out = append(out, p.base+int32(i))
+			}
 		}
-		if id == nil {
-			break
-		}
-		n := id.Value()
-		if n > math.MaxInt32 {
-			return nil, false
-		}
-		out = append(out, int32(n))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out, true
 }
 
@@ -254,44 +238,26 @@ func (v *esIxView) rangeSet(e *esEnv, field string, p map[string]any) ([]int32, 
 			lo, loIn = y, incl
 		}
 	}
-	return v.numericRange(field+esNumericSuffix, lo, hi, loIn, hiIn)
+	return v.numericRange(field, lo, hi, loIn, hiIn)
 }
 
 // numericRange: the documents with a number in [lo, hi] (bounds
 // inclusive or not; infinite: none) in a numeric field.
 func (v *esIxView) numericRange(field string, lo, hi float64, loIn, hiIn bool) ([]int32, bool) {
-	var min, max *float64
+	var lower, upper goardex.Bound[float64]
 	if !math.IsInf(lo, -1) {
-		min = &lo
+		lower = goardex.Including(lo)
+		if !loIn {
+			lower = goardex.Excluding(lo)
+		}
 	}
 	if !math.IsInf(hi, 1) {
-		max = &hi
-	}
-	ctx := context.Background()
-	s, err := searcher.NewNumericRangeSearcher(ctx, v.r, min, max, &loIn, &hiIn, field, 1, bsearch.SearcherOptions{})
-	if err != nil {
-		return nil, false
-	}
-	defer s.Close()
-	sctx := &bsearch.SearchContext{DocumentMatchPool: bsearch.NewDocumentMatchPool(s.DocumentMatchPoolSize(), 0)}
-	var out []int32
-	for {
-		dm, err := s.Next(sctx)
-		if err != nil {
-			return nil, false
+		upper = goardex.Including(hi)
+		if !hiIn {
+			upper = goardex.Excluding(hi)
 		}
-		if dm == nil {
-			break
-		}
-		n := dm.IndexInternalID.Value()
-		sctx.DocumentMatchPool.Put(dm)
-		if n > math.MaxInt32 {
-			return nil, false
-		}
-		out = append(out, int32(n))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out, true
+	return v.r.matches(field, func(f *segmentField) goardex.Filter { return f.numbers.Range(lower, upper) })
 }
 
 // boolSet: a bool query's documents: its must and filter clauses' sets

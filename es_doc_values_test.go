@@ -46,19 +46,14 @@ func TestES_DocValuesEqualSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths := []string{"title", "title.raw", "tag", "n", "price", "ok", "ts", "low", "ip"}
-	r, err := v.dvReader(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := v.dvReader(paths)
 	for i := range srcs {
 		id := fmt.Sprintf("d%d", i)
-		iid, err := v.r.InternalID(id)
-		if err != nil || iid == nil {
-			t.Fatalf("%s: no internal id: %v", id, err)
+		iid, ok := v.r.lookup(id)
+		if !ok {
+			t.Fatalf("%s: no internal id", id)
 		}
-		if !r.load(int32(iid.Value())) {
-			t.Fatalf("%s: no doc values", id)
-		}
+		r.load(iid)
 		_, src, err := s.cachedDoc(sess, id)
 		if err != nil {
 			t.Fatal(err)

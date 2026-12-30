@@ -11,11 +11,11 @@ import (
 	"time"
 )
 
-// A shard of an ES index indexes its documents into bleve as the ES
-// engine indexes them (esBleveDoc): a text field's terms are the
+// A shard of an ES index indexes its documents into Goardex as the ES
+// engine indexes them (indexDocument): a text field's terms are the
 // standard analyzer's ("families", not en_255's stem "famili"), a
 // keyword field's its values, a field added by dynamic mapping too.
-func TestESIndexBleveViews(t *testing.T) {
+func TestESIndexGoardexViews(t *testing.T) {
 	lc, err := StartLocalCluster(context.Background(), LocalClusterConfig{Nodes: 1, DataDir: t.TempDir(), HTTPHost: "127.0.0.1"})
 	if err != nil {
 		t.Fatal(err)
@@ -43,14 +43,11 @@ func TestESIndexBleveViews(t *testing.T) {
 		t.Fatal("no shard 0 of v")
 	}
 	terms := func(field string) string {
-		fd, err := lr.sh.idx.FieldDict(field)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer fd.Close()
-		var out []string
-		for e, err := fd.Next(); e != nil && err == nil; e, err = fd.Next() {
-			out = append(out, e.Term)
+		lr.sh.imu.Lock()
+		defer lr.sh.imu.Unlock()
+		out, ok := lr.sh.idx.view.terms(field, "")
+		if !ok {
+			t.Fatal("term dictionary failed")
 		}
 		sort.Strings(out)
 		return strings.Join(out, ",")
@@ -72,7 +69,7 @@ func TestESIndexBleveViews(t *testing.T) {
 			for f := range want {
 				b.WriteString(f + "=[" + got[f] + "] ")
 			}
-			t.Fatalf("bleve terms %s; want %v", b.String(), want)
+			t.Fatalf("goardex terms %s; want %v", b.String(), want)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

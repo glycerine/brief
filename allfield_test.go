@@ -19,10 +19,12 @@ func shardFields(t *testing.T, c *testCluster, index string) []string {
 	// a backup indexes on its own time: wait until it has
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		fs, err := lr.sh.idx.Fields()
-		if err != nil {
-			t.Fatal(err)
+		lr.sh.imu.Lock()
+		fs := []string{"_id"}
+		for path := range lr.sh.idx.view.stats {
+			fs = append(fs, path)
 		}
+		lr.sh.imu.Unlock()
 		if len(fs) > 1 || time.Now().After(deadline) {
 			return fs
 		}

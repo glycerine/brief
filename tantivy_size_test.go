@@ -17,8 +17,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	zap "github.com/glycerine/zapx/v17"
 )
 
 // TestTantivySizeComparison indexes a directory of files as brief index
@@ -50,10 +48,11 @@ func TestTantivySizeComparison(t *testing.T) {
 	var docs, docsTok, qwDocs bytes.Buffer
 	// brief's tokens of a text field, as [term, position] pairs
 	toks := func(a *esAnalyzer, text string) [][2]any {
-		slab, _ := esTokenizeInto(a, []byte(text), nil, nil)
-		out := make([][2]any, len(slab))
-		for i, tk := range slab {
-			out[i] = [2]any{string(tk.Term), tk.Position}
+		var out [][2]any
+		for i, tk := range a.terms(text) {
+			if tk != esStopGap {
+				out = append(out, [2]any{tk, i + 1})
+			}
 		}
 		return out
 	}
@@ -343,31 +342,42 @@ func runQuickwit(t *testing.T, tmp string, docs []byte, n int) (map[string]int64
 	return sizes, ""
 }
 
-// briefIndexSize: the bytes of index ix's bleve segments under data,
+// briefIndexSize: the bytes of index ix's Goardex segments under data,
 // how many, their documents, and the positions of their text fields
 // (their lengths: a position a token). A segment a merge has just
 // dropped may be gone before it is opened: it is skipped.
 func briefIndexSize(t *testing.T, data, ix string) (size int64, segs int, docs, positions uint64) {
 	t.Helper()
-	paths, _ := filepath.Glob(filepath.Join(data, "*", ix+"-*", "*", "bleve", "store", "*.zap"))
-	for _, p := range paths {
-		fi, err := os.Stat(p)
+	paths, _ := filepath.Glob(filepath.Join(data, "*", ix+"-*", "*", "goardex", "manifest"))
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
 		if err != nil {
 			continue
 		}
-		s, err := zap.NewBlockLocsPlugin().Open(p)
-		if err != nil {
-			continue
+		var m indexManifest
+		if err = json.Unmarshal(data, &m); err != nil {
+			t.Fatal(err)
 		}
-		size += fi.Size()
-		segs++
-		docs += s.Count()
-		for _, f := range []string{"body", "title", "path"} {
-			if _, _, total, ok := s.(*zap.Segment).FieldLengths(f); ok {
-				positions += total
+		for _, file := range m.Files {
+			data, err := os.ReadFile(filepath.Join(filepath.Dir(path), file.Name))
+			if err != nil {
+				continue
+			}
+			s, err := readSegment(file, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size += int64(len(data))
+			segs++
+			docs += uint64(s.ix.Len())
+			v := indexView{stats: map[string]fieldLengths{}}
+			if err = v.appendSegment(s); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range []string{"body", "title", "path"} {
+				positions += uint64(v.stats[f].total)
 			}
 		}
-		s.Close()
 	}
 	return size, segs, docs, positions
 }

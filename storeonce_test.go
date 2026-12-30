@@ -143,7 +143,7 @@ func TestStore_WriteCostsOneCopy(t *testing.T) {
 	if err := s.WaitIndexed(ctx, warm[len(warm)-1].Seq); err != nil { // (it reads the source)
 		t.Fatal(err)
 	}
-	s.imu.Lock() // keep the indexer (bleve analysis) out of the count
+	s.imu.Lock() // keep the indexer (Goardex analysis) out of the count
 	got := allocOf(func() { mustApply(sess, t, s, 1, WriteReq{Op: OpIndex, ID: "big", Source: src}) })
 	s.imu.Unlock()
 	t.Logf("writing a %d byte doc allocated %d bytes", len(src), got)

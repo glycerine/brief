@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
+	brief "github.com/glycerine/brief"
 	"github.com/glycerine/rpc_hybrid/tube"
-	brief "github.com/glycerine/rpc_hybrid/tube/brief_full_text_search"
 )
 
 // wipeCmd runs "brief wipe": it deletes every record earlier brief
 // servers left in Tube (without restarting Tube) and this host's brief
-// data, the documents and bleve indexes that otherwise persist.
+// data, the documents and Goardex indexes that otherwise persist.
 func wipeCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("brief wipe", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -61,7 +61,7 @@ func wipeCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			fmt.Fprintf(stdout, "  every brief record in Tube (tables of prefix %q)\n", *prefix)
 		}
 		for _, d := range dirs {
-			fmt.Fprintf(stdout, "  %s (documents and bleve indexes)\n", d)
+			fmt.Fprintf(stdout, "  %s (documents and goardex indexes)\n", d)
 		}
 		fmt.Fprint(stdout, "type wipe to go on: ")
 		line, _ := bufio.NewReader(stdin).ReadString('\n')

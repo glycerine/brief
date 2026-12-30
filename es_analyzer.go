@@ -8,13 +8,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/blevesearch/go-porterstemmer"
-	"github.com/glycerine/bleve/v2/analysis"
-	"github.com/glycerine/bleve/v2/registry"
 )
 
 // esAnalyzer is one of ES's built-in analyzers, the ones a text field's
 // mapping may name ("analyzer", "search_analyzer"). One implementation
-// serves bleve's index (bleve), the query engine's terms (terms) and the
+// serves the shard index, the query engine's terms (terms) and the
 // highlighter (spans), so they cannot disagree.
 type esAnalyzer struct {
 	name       string
@@ -23,7 +21,6 @@ type esAnalyzer struct {
 	possessive bool // english_possessive_stemmer: a trailing 's dropped
 	stop       bool // the _english_ stop words removed
 	stem       bool // porter_stem
-	ana        analysis.Analyzer
 }
 
 // esStopGap stands, in the engine's tokens of a document or a phrase,
@@ -52,14 +49,8 @@ var esAnalyzers = func() map[string]*esAnalyzer {
 		{name: "stop", split: 'l', lower: true, stop: true},
 		{name: "english", split: 's', lower: true, possessive: true, stop: true, stem: true},
 	} {
-		if a.split == 'k' {
-			a.ana = &analysis.DefaultAnalyzer{Tokenizer: esKeywordTokenizer{a}}
-		} else {
-			a.ana = &analysis.DefaultAnalyzer{Tokenizer: esAnalyzerTokenizer{a}}
-		}
 		m[a.name] = a
 	}
-	m["standard"].ana = esStdAnalyzer // the same terms, already tuned
 	return m
 }()
 
@@ -340,72 +331,4 @@ func (a *esAnalyzer) spans(rs []rune) []hlTok {
 		}
 	}
 	return toks
-}
-
-// esAnalyzerTokenizer is a's analysis as a bleve tokenizer: its tokens
-// are a's terms, stop words left out. A token never spans ASCII
-// whitespace, so input may be split there (WhitespaceSplittable). It
-// records no offsets: ES fields are indexed without locations.
-type esAnalyzerTokenizer struct{ a *esAnalyzer }
-
-func (esAnalyzerTokenizer) WhitespaceSplittable() {}
-
-func (t esAnalyzerTokenizer) Tokenize(input []byte) analysis.TokenStream {
-	_, ts := t.TokenizeInto(input, nil, nil)
-	return ts
-}
-
-func (t esAnalyzerTokenizer) TokenizeInto(input []byte, slab []analysis.Token, ts analysis.TokenStream) ([]analysis.Token, analysis.TokenStream) {
-	return esTokenizeInto(t.a, input, slab, ts)
-}
-
-// esKeywordTokenizer is the keyword analyzer's: the whole value one
-// token, so it may not be split.
-type esKeywordTokenizer struct{ a *esAnalyzer }
-
-func (t esKeywordTokenizer) Tokenize(input []byte) analysis.TokenStream {
-	_, ts := esTokenizeInto(t.a, input, nil, nil)
-	return ts
-}
-
-func esTokenizeInto(a *esAnalyzer, input []byte, slab []analysis.Token, ts analysis.TokenStream) ([]analysis.Token, analysis.TokenStream) {
-	sc := esAnaScratchPool.Get().(*esAnaScratch)
-	sc.buf, sc.bounds = analyzeInto(a, input, sc, sc.buf[:0], sc.bounds[:0])
-	n := 0
-	for k := 0; k < len(sc.bounds); k += 2 {
-		if sc.bounds[k] != sc.bounds[k+1] {
-			n++
-		}
-	}
-	if cap(slab) < n {
-		slab = append(slab[:cap(slab)], make([]analysis.Token, n-cap(slab))...)
-	}
-	slab = slab[:n]
-	ts = ts[:0]
-	i := 0
-	for k := 0; k < len(sc.bounds); k += 2 {
-		if sc.bounds[k] == sc.bounds[k+1] {
-			continue // a stop word: no term, but its position is kept
-		}
-		term := sc.buf[sc.bounds[k]:sc.bounds[k+1]]
-		// positions count stop words, as the engine's tokens (esStopGap)
-		// and ES's do: a phrase check reads them (esFieldIx.positions)
-		slab[i] = analysis.Token{Term: append(slab[i].Term[:0], term...), Position: k/2 + 1, Type: analysis.AlphaNumeric}
-		ts = append(ts, &slab[i])
-		i++
-	}
-	if cap(sc.buf) <= 1<<20 && cap(sc.out) <= 1<<20 {
-		esAnaScratchPool.Put(sc)
-	}
-	return slab, ts
-}
-
-// esStdAnalyzerName names the ES standard analyzer in bleve's registry,
-// for the bleve mapping every index has (defaultBleveMapping).
-const esStdAnalyzerName = "es_standard"
-
-func init() {
-	registry.RegisterAnalyzer(esStdAnalyzerName, func(map[string]interface{}, *registry.Cache) (analysis.Analyzer, error) {
-		return esStdAnalyzer, nil
-	})
 }

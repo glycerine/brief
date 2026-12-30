@@ -8,8 +8,6 @@ import (
 	"sort"
 	"testing"
 	"time"
-
-	"github.com/glycerine/bleve/v2"
 )
 
 func memShard(t *testing.T) *Shard {
@@ -485,7 +483,7 @@ func TestShard_FullCopyPagesAndInstall(t *testing.T) {
 }
 
 // Disk-backed shard: reopen recovers docs, oplog, meta; the indexer
-// catches bleve up from the oplog.
+// catches Goardex up from the oplog.
 func TestShard_ReopenRecoversDocsOplogAndMeta(t *testing.T) {
 	sess := NewSession() // this goroutine's
 	defer sess.Close()
@@ -536,10 +534,11 @@ func TestShard_CustomMapping(t *testing.T) {
 	mustApply(sess, t, s, 1, idx("a", "t", "Hello World"))
 	waitIdx(t, s)
 	// keyword analyzer: the whole value is one term
-	q := bleve.NewTermQuery("Hello World")
-	q.SetField("t")
-	if res := shardIndexSearch(t, s, bleve.NewSearchRequest(q)); res.Total != 1 {
-		t.Fatalf("keyword mapping not applied: %d", res.Total)
+	s.imu.Lock()
+	docs, ok := s.idx.view.postings("t", "Hello World")
+	s.imu.Unlock()
+	if !ok || len(docs) != 1 {
+		t.Fatalf("keyword mapping not applied: %v", docs)
 	}
 	if _, err := OpenShard(ShardConfig{Key: ShardKey{"idx", 0}, UUID: "u", Mapping: json.RawMessage(`{bad`)}); err == nil {
 		t.Fatal("expected mapping error")

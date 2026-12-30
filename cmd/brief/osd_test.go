@@ -26,7 +26,7 @@ import (
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 
-	brief "github.com/glycerine/rpc_hybrid/tube/brief_full_text_search"
+	brief "github.com/glycerine/brief"
 )
 
 // TestOSDOnBrief runs OpenSearch-Dashboards on a Brief node with brief

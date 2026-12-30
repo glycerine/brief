@@ -7,7 +7,7 @@ package brief
 // (BeginSnapshot) while writes go on, and jsync (tube/storesync) pushes
 // the frozen files into a staging directory beside the taker's store,
 // sending only the chunks that differ from what the taker already has.
-// The taker swaps the staged store in, rebuilds its bleve index locally,
+// The taker swaps the staged store in, rebuilds its Goardex index locally,
 // and catches up from the image's LCP with the ordinary op stream.
 
 import (
@@ -277,7 +277,7 @@ func (s *Shard) InstallDocStore(sess *Session, staging string, term int64, gcp, 
 		return 0, fmt.Errorf("brief: file copy image has op-log floor %d above GCP %d", nm.OplogLow-1, nm.GCP)
 	}
 	s.gen.Add(1)
-	s.idx.Close()
+	s.idx = nil
 	s.dbmu.Lock()
 	s.db.Close()
 	live := s.docsDir()
@@ -314,7 +314,7 @@ func (s *Shard) InstallDocStore(sess *Session, staging string, term int64, gcp, 
 	nm.KnownTerm = max(s.meta.KnownTerm, term, nm.KnownTerm)
 	nm.SyncedTerm = term
 	err = s.commitMeta(sess, &nm, nil)
-	if p := s.bleveDir(); p != "" {
+	if p := s.goardexDir(); p != "" {
 		os.RemoveAll(p)
 	}
 	s.indexed.Store(0)

@@ -6,18 +6,15 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	index "github.com/blevesearch/bleve_index_api"
-	"github.com/glycerine/bleve/v2"
 )
 
-// The bleve document of an ES document (esBleveDoc) indexes each mapped
+// The Goardex document of an ES document (indexDocument) indexes each mapped
 // field as the ES engine's own field index has it: a text field's
 // tokens by the standard analyzer, any other field's distinct values
-// (as the mapping converts them); bleve's postings of each term are the
+// (as the mapping converts them); Goardex's postings of each term are the
 // engine's, and its field statistics (documents with the field, their
 // total length) the engine's BM25 statistics.
-func TestESBleveDocMatchesEngineIndex(t *testing.T) {
+func TestESGoardexDocMatchesEngineIndex(t *testing.T) {
 	mappingsJSON := `{"properties":{
 		"title":{"type":"text","fields":{"raw":{"type":"keyword","ignore_above":20}}},
 		"tag":{"type":"keyword"},
@@ -42,13 +39,11 @@ func TestESBleveDocMatchesEngineIndex(t *testing.T) {
 	}
 	fields := esFieldTable(mappings)
 	env := &esEnv{fields: fields}
-	dir := t.TempDir()
-	idx, err := bleve.New(dir+"/b", bleve.NewIndexMapping())
+	idx, _, err := openShardIndex(t.TempDir(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer idx.Close()
-	b := idx.NewBatch()
+	b := new(indexBatch)
 	var docs []*esDoc
 	for i, s := range srcs {
 		var src map[string]any
@@ -57,22 +52,12 @@ func TestESBleveDocMatchesEngineIndex(t *testing.T) {
 		}
 		id := fmt.Sprintf("d%d", i)
 		docs = append(docs, &esDoc{rec: &DocRec{ID: id}, src: src})
-		if err := b.IndexAdvanced(esBleveDoc(id, src, fields)); err != nil {
-			t.Fatal(err)
-		}
+		b.rows = append(b.rows, indexDocument(id, src, fields, false))
 	}
 	if err := idx.Batch(b); err != nil {
 		t.Fatal(err)
 	}
-	ix, err := idx.Advanced()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := ix.Reader()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
+	r := idx.view
 	paths := make([]string, 0, len(fields))
 	for p := range fields {
 		paths = append(paths, p)
@@ -118,40 +103,29 @@ func TestESBleveDocMatchesEngineIndex(t *testing.T) {
 			}
 		}
 		got := map[string][]string{}
-		fd, err := r.FieldDict(p)
-		if err != nil {
-			t.Fatal(err)
+		ts, ok := r.terms(p, "")
+		if !ok {
+			t.Fatal("dictionary failed")
 		}
-		for e, err := fd.Next(); e != nil && err == nil; e, err = fd.Next() {
-			tfr, err := r.TermFieldReader(nil, []byte(e.Term), p, false, false, false)
-			if err != nil {
-				t.Fatal(err)
+		for _, term := range ts {
+			nums, ok := r.postings(p, term)
+			if !ok {
+				t.Fatal("postings failed")
 			}
-			var ids []string
-			for tf, err := tfr.Next(nil); tf != nil && err == nil; tf, err = tfr.Next(nil) {
-				ext, _ := r.ExternalID(tf.ID)
-				ids = append(ids, ext)
+			for _, num := range nums {
+				got[term] = append(got[term], r.id(num))
 			}
-			tfr.Close()
-			sort.Strings(ids)
-			got[e.Term] = ids
+			sort.Strings(got[term])
 		}
-		fd.Close()
 		wb, _ := json.Marshal(want)
 		gb, _ := json.Marshal(got)
 		if string(wb) != string(gb) {
-			t.Errorf("%s: bleve postings %s, the engine's %s", p, gb, wb)
+			t.Errorf("%s: goardex postings %s, the engine's %s", p, gb, wb)
 		}
-		fl, ok := r.(interface {
-			FieldLengthStats(field string) (docs, total uint64, err error)
-		})
-		if !ok {
-			t.Fatalf("%T has no FieldLengthStats", r)
-		}
-		gd, gt, _ := fl.FieldLengthStats(p)
+		gd, gt := r.stats[p].docs, r.stats[p].total
 		if int(gd) != docCount || int(gt) != total {
-			t.Errorf("%s: bleve %d docs, total %d; the engine's %d, %d", p, gd, gt, docCount, total)
+			t.Errorf("%s: goardex %d docs, total %d; the engine's %d, %d", p, gd, gt, docCount, total)
 		}
 	}
-	var _ index.IndexReader = r
+
 }

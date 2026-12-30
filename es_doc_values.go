@@ -8,9 +8,6 @@ package brief
 import (
 	"bytes"
 	"strconv"
-
-	index "github.com/blevesearch/bleve_index_api"
-	"github.com/glycerine/bleve/v2/size"
 )
 
 // Doc values: what aggregations read of a document, without its source.
@@ -18,22 +15,10 @@ import (
 // A shard indexes, for each keyword, number, date and boolean field of a
 // document, the field's values as the engine converts them
 // (esEnv.docValues: in order, duplicates kept, a keyword's whole) as one
-// doc value of its own field, path+esDocValueSuffix: a field that gives
-// its doc value (zapx DocValueField) and has no terms, so the values
-// cost no dictionary entry. Every document also gets esDVMarker, so a
-// document without a field's doc value is known to lack the field,
-// rather than to be indexed before doc values were (whose values are
-// then read from its source).
-
-// esDocValueSuffix names a field's doc-value field.
-const esDocValueSuffix = "\x00v"
-
-// esDVMarker is the doc-value field every document indexed with doc
-// values has.
-const esDVMarker = "\x00dv"
+// stored Goardex column per field.
 
 // esDVSep separates the values of one doc value: a byte UTF-8 never
-// holds, nor bleve's doc-value term separator (0xff).
+// holds.
 const esDVSep = 0xfe
 
 // esHasDocValues: a field whose values are kept as doc values.
@@ -61,7 +46,7 @@ func esEncodeDV(vals []any) []byte {
 		}
 		switch x := v.(type) {
 		case string:
-			if bytes.IndexByte([]byte(x), esDVSep) >= 0 || bytes.IndexByte([]byte(x), index.DocValueTermSeparator) >= 0 {
+			if bytes.IndexByte([]byte(x), esDVSep) >= 0 {
 				return []byte{'x'}
 			}
 			b = append(append(b, 's'), x...)
@@ -113,82 +98,30 @@ func esDecodeDV(b []byte, out []any) ([]any, bool) {
 	return out, true
 }
 
-// esDVField is a doc-value field: no terms, its doc value given
-// (zapx DocValueField).
-type esDVField struct {
-	name string
-	dv   []byte
-}
-
-func (f *esDVField) Name() string                                     { return f.name }
-func (f *esDVField) ArrayPositions() []uint64                         { return nil }
-func (f *esDVField) Options() index.FieldIndexingOptions              { return index.DocValues }
-func (f *esDVField) Analyze()                                         {}
-func (f *esDVField) Value() []byte                                    { return nil }
-func (f *esDVField) NumPlainTextBytes() uint64                        { return 0 }
-func (f *esDVField) Size() int                                        { return size.SizeOfPtr + len(f.name) + len(f.dv) }
-func (f *esDVField) EncodedFieldType() byte                           { return 'v' }
-func (f *esDVField) AnalyzedLength() int                              { return 0 }
-func (f *esDVField) AnalyzedTokenFrequencies() index.TokenFrequencies { return nil }
-func (f *esDVField) DocValue() []byte                                 { return f.dv }
-
-// esDVReader reads a view's doc values of some fields, a document at a
-// time.
 type esDVReader struct {
-	dvr   index.DocValueReader
-	slot  map[string]int // doc-value field name: the field's position
-	raw   [][]byte       // the document's doc value of each field
-	have  []bool
-	mark  bool // the document has esDVMarker
-	id    index.IndexInternalID
-	err   error
-	visit index.DocValueVisitor
+	view  *indexView
+	paths []string
+	raw   [][]byte
 }
 
-// dvReader reads the doc values of the fields at paths.
-func (v *esIxView) dvReader(paths []string) (*esDVReader, error) {
-	names := make([]string, 0, len(paths)+1)
-	r := &esDVReader{slot: map[string]int{}, raw: make([][]byte, len(paths)), have: make([]bool, len(paths))}
-	for i, p := range paths {
-		r.slot[p+esDocValueSuffix] = i
-		names = append(names, p+esDocValueSuffix)
-	}
-	names = append(names, esDVMarker)
-	dvr, err := v.r.DocValueReader(names)
-	if err != nil {
-		return nil, err
-	}
-	r.dvr = dvr
-	r.visit = func(field string, term []byte) {
-		if field == esDVMarker {
-			r.mark = true
-			return
-		}
-		if i, ok := r.slot[field]; ok {
-			r.raw[i] = term
-			r.have[i] = true
-		}
-	}
-	return r, nil
+func (v *esIxView) dvReader(paths []string) *esDVReader {
+	return &esDVReader{view: v.r, paths: paths, raw: make([][]byte, len(paths))}
 }
 
-// load reads document num's doc values; false if it was indexed without
-// them (its source has its values).
-func (r *esDVReader) load(num int32) bool {
-	r.mark = false
-	clear(r.have)
-	r.id = index.NewIndexInternalID(r.id[:0], uint64(num))
-	if err := r.dvr.VisitDocValues(r.id, r.visit); err != nil {
-		r.err = err
-		return false
+func (r *esDVReader) load(num int32) {
+	seg, d := r.view.locate(num)
+	clear(r.raw)
+	for i, p := range r.paths {
+		if f := seg.fields[p]; f != nil {
+			r.raw[i], _ = f.dv.At(d)
+		}
 	}
-	return r.mark
 }
 
 // values appends the loaded document's values of field i to out (none:
 // it lacks the field); false if they must come from the source.
 func (r *esDVReader) values(i int, out []any) ([]any, bool) {
-	if !r.have[i] {
+	if len(r.raw[i]) == 0 {
 		return out, true
 	}
 	return esDecodeDV(r.raw[i], out)

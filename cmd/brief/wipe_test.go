@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// brief wipe deletes this host's brief data: the documents and bleve
+// brief wipe deletes this host's brief data: the documents and Goardex
 // indexes a node keeps by default in the brief directory (and any -data
 // directory), never a directory that does not hold brief data, and never
 // one a running brief serve holds. (-disk-only leaves Tube alone; its
@@ -24,7 +24,7 @@ func TestWipeRemovesDataOnDisk(t *testing.T) {
 	}
 	// a node's data as brief serve leaves it: its name, a shard
 	node := filepath.Join(root, "_brief-full-text-search")
-	shard := filepath.Join(node, "docs-0123456789ab", "0", "bleve")
+	shard := filepath.Join(node, "docs-0123456789ab", "0", "goardex")
 	if err := os.MkdirAll(shard, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -88,12 +88,12 @@ func TestWipeFollowsSymlink(t *testing.T) {
 	if _, err := nodeName(link, "brief_x"); err != nil {
 		t.Fatal(err)
 	}
-	shard := filepath.Join(link, "docs-0123456789ab", "0", "bleve")
+	shard := filepath.Join(link, "docs-0123456789ab", "0", "goardex")
 	if err := os.MkdirAll(shard, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(shard, "store"), []byte("segment"), 0o600)
-	if _, err := os.Stat(filepath.Join(target, "docs-0123456789ab", "0", "bleve", "store")); err != nil {
+	if _, err := os.Stat(filepath.Join(target, "docs-0123456789ab", "0", "goardex", "store")); err != nil {
 		t.Fatalf("the data is not in the directory the symlink points to: %v", err)
 	}
 

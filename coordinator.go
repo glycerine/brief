@@ -17,7 +17,7 @@ import (
 type IndexSpec struct {
 	Name    string `json:"name"`
 	Shards  int    `json:"shards"`
-	Mapping []byte `json:"mapping,omitempty"` // bleve IndexMapping JSON
+	Mapping []byte `json:"mapping,omitempty"` // shard index options JSON
 	ES      []byte `json:"es,omitempty"`      // Elasticsearch definition (esIndexDef JSON)
 	// Durability: "" or "durable", or "async" (IndexMeta.Durability).
 	Durability string `json:"durability,omitempty"`
@@ -593,16 +593,10 @@ func (n *Node) CreateIndex(ctx context.Context, spec IndexSpec) error {
 		}
 		spec.ES = b
 	}
-	if len(spec.Mapping) == 0 {
-		spec.Mapping = defaultBleveMapping()
-	}
 	if m, err := withAllField(spec.Mapping, spec.AllField); err != nil {
 		return fmt.Errorf("%w: mapping: %v", ErrInvalid, err)
 	} else {
 		spec.Mapping = m
-	}
-	if _, err := buildMapping(spec.Mapping); err != nil {
-		return fmt.Errorf("%w: mapping: %v", ErrInvalid, err)
 	}
 	meta := &IndexMeta{Name: spec.Name, UUID: randomHex(16), Shards: spec.Shards, Replicas: n.cfg.Planner.R,
 		Mapping: spec.Mapping, State: IndexCreating, Created: time.Now(), ES: spec.ES, Durability: spec.Durability}

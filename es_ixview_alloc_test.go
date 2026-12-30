@@ -9,7 +9,7 @@ import (
 )
 
 // TestES_ShardSearchAllocs: a scored match over a 5000-doc shard's
-// bleve view allocates per candidate, not per document of the shard:
+// Goardex view allocates per candidate, not per document of the shard:
 // only the candidates' sources are read and decoded.
 func TestES_ShardSearchAllocs(t *testing.T) {
 	sess := NewSession() // this goroutine's

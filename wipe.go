@@ -17,7 +17,7 @@ import (
 // servers left behind, cleared without restarting Tube. Their records in
 // the control plane (nodes, catalog, shard maps, copysets, ...) would
 // otherwise have a new server wait on nodes that never return; their data
-// directories, recorded in the nodes table, hold every document and bleve
+// directories, recorded in the nodes table, hold every document and Goardex
 // index, which only a wipe (or the operator by hand) deletes.
 
 // WipeOptions configures Wipe.

@@ -7,10 +7,9 @@ import (
 
 // Scoring a match-family query over the view (match, term on text,
 // multi_match) takes each candidate's term frequencies and field length
-// from bleve (postings with frequencies; the norm, which zapx keeps as
-// the field's length) rather than tokenizing the candidate's source.
+// from stored Goardex vectors without tokenizing the source.
 // TestES_IxViewEqualsFullScan holds the scores to a full scan's.
-func TestES_MatchScoresFromBleve(t *testing.T) {
+func TestES_MatchScoresFromGoardex(t *testing.T) {
 	sess := NewSession() // this goroutine's
 	defer sess.Close()
 	s := allocTestShard(sess, t)

@@ -19,9 +19,7 @@ func bigDocOverTCP(t *testing.T, size int) {
 	// The three nodes are one process, and under the race detector it
 	// stalls for longer than that while 100 MB are built, encoded and
 	// copied: the primary dropped both backups before the write began.
-	// And the search waits for the index to hold the document, which
-	// bleve takes over 20 seconds to index there: longer than the 10
-	// seconds a read waits by default.
+	// Allow time for indexing a large document under the race detector.
 	timing := fastTiming()
 	timing.ReplicaTimeout = DefaultTiming().ReplicaTimeout
 	timing.ReadWait = 3 * time.Minute

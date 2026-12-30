@@ -13,7 +13,7 @@ import (
 // ---------------- candidate pruning ----------------
 
 // qPruned is a query with a candidate generator: cands returns, in
-// ascending order, the bleve document numbers (of the search's view) of
+// ascending order, the Goardex document numbers (of the search's view) of
 // a superset of the documents the query matches, or false when it
 // cannot narrow them.
 type qPruned struct {

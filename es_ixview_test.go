@@ -16,8 +16,8 @@ func esTestShard(t testing.TB, mappings string) *Shard {
 	return s
 }
 
-// TestES_IxViewEqualsFullScan: the shard phase over bleve (esIxView:
-// candidates from bleve's postings, BM25 statistics from its field
+// TestES_IxViewEqualsFullScan: the shard phase over Goardex (esIxView:
+// candidates from Goardex's postings, BM25 statistics from its field
 // statistics, sources from the store per candidate, nothing kept between
 // searches) returns exactly what a full scan of decoded documents does,
 // hits and scores, in both dialects, as random writes, updates and

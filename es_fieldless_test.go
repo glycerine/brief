@@ -10,7 +10,7 @@ import (
 )
 
 // A search that names no field (the web demo's q=word, query_string
-// over "*") and one bleve cannot narrow (a must_not) answer from the
+// over "*") and one Goardex cannot narrow (a must_not) answer from the
 // index's term statistics: no document's text is analyzed again, which
 // cost a hundred times a narrowed search on a few hundred files. Files
 // indexed by path and copied in alike.
@@ -123,7 +123,7 @@ func narrowFixture(t *testing.T) (func(method, path, body string) (int, []byte),
 
 // checkNarrowed runs q= searches and checks each finds its count of
 // documents (want[0]), examines only its candidates (want[1]: those
-// bleve narrowed the search to) and analyzes no document's text again.
+// Goardex narrowed the search to) and analyzes no document's text again.
 func checkNarrowed(t *testing.T, do func(method, path, body string) (int, []byte), ixs []string, cases map[string][2]int) {
 	t.Helper()
 	for _, ix := range ixs {
@@ -146,7 +146,7 @@ func checkNarrowed(t *testing.T, do func(method, path, body string) (int, []byte
 
 // A search of several words (the web demo's q=leader election, each
 // word a match over every field, any of them matching) is narrowed by
-// bleve to the documents holding one of the words, as a bool query of
+// Goardex to the documents holding one of the words, as a bool query of
 // should clauses is.
 func TestES_SeveralWordSearchIsNarrowed(t *testing.T) {
 	do, ixs := narrowFixture(t)
@@ -159,7 +159,7 @@ func TestES_SeveralWordSearchIsNarrowed(t *testing.T) {
 }
 
 // A wildcard search (q=raft*) finds its terms in the fields' term
-// dictionaries, so bleve narrows it to the documents holding one of
+// dictionaries, so Goardex narrows it to the documents holding one of
 // them and no document's text is analyzed again to match it.
 func TestES_WildcardSearchIsNarrowed(t *testing.T) {
 	do, ixs := narrowFixture(t)

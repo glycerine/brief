@@ -1,6 +1,6 @@
 // Package brief is a distributed full text search engine built on Tube
 // (membership and a small control plane), rpc_hybrid (data plane), yogadb
-// (per-shard document store and operation log) and bleve (per-shard
+// (per-shard document store and operation log) and Goardex (per-shard
 // inverted index). See ARCHITECTURE.md and DETAILED_DESIGN.md.
 package brief
 

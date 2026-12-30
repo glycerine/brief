@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	brief "github.com/glycerine/rpc_hybrid/tube/brief_full_text_search"
+	brief "github.com/glycerine/brief"
 )
 
 // bulksInFlight: the bulk requests brief index and copyin keep in

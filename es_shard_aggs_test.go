@@ -10,7 +10,7 @@ import (
 )
 
 // A dashboard's search (size 0, filters, aggregations) is answered from
-// bleve alone: each shard finds the matching documents from its postings
+// Goardex alone: each shard finds the matching documents from its postings
 // (keyword terms, numeric ranges), aggregates them from doc values, and
 // sends the coordinator partial results to merge, not the documents.
 // No source is read or decoded, anywhere, and the aggregations are what

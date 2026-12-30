@@ -57,7 +57,7 @@ func docCount(t *testing.T, url, index string) int {
 	return int(n)
 }
 
-// brief serve keeps its Brief data (each shard's documents and bleve
+// brief serve keeps its Brief data (each shard's documents and Goardex
 // index) on disk: in -data, else in _brief-full-text-search under the XDG
 // data directory ($XDG_DATA_HOME, else ~/.local/share), apart from
 // rpc_hybrid's; never in its config's DataDir.

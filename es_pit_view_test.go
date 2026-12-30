@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// A point in time pins a bleve snapshot of each shard: searches under it
+// A point in time pins a Goardex snapshot of each shard: searches under it
 // read their candidates, statistics and _shard_doc positions from it, and
 // only the candidates' sources (as of the PIT: a document changed since
 // is its before-image) from the store, never every document of the

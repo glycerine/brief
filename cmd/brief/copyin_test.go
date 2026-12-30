@@ -13,7 +13,7 @@ import (
 
 	"github.com/glycerine/blake3"
 
-	brief "github.com/glycerine/rpc_hybrid/tube/brief_full_text_search"
+	brief "github.com/glycerine/brief"
 )
 
 // brief index keeps each file by its path: the node reads it again for

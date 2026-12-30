@@ -9,8 +9,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	bsearch "github.com/glycerine/bleve/v2/search"
 )
 
 // testCluster: N in-process nodes sharing a MemNetwork, a MemControlPlane
@@ -408,12 +406,4 @@ func TestCluster_SearchSeesOwnWrites(t *testing.T) {
 			t.Fatalf("write %d not visible to a following search", i)
 		}
 	}
-}
-
-func facetTerms(f *bsearch.FacetResult) string {
-	var b strings.Builder
-	for _, t := range f.Terms.Terms() {
-		fmt.Fprintf(&b, "%s:%d ", t.Term, t.Count)
-	}
-	return b.String()
 }

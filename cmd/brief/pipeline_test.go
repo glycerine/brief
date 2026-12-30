@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	brief "github.com/glycerine/rpc_hybrid/tube/brief_full_text_search"
+	brief "github.com/glycerine/brief"
 )
 
 // brief index and copyin keep several bulk requests in flight, rather

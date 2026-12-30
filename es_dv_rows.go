@@ -13,12 +13,12 @@ import (
 	"sync/atomic"
 )
 
-// dvRows: a shard's matching documents as bleve document numbers (an
+// dvRows: a shard's matching documents as Goardex document numbers (an
 // exact set, es_exact.go), aggregated from their doc values
 // (es_doc_values.go) without reading their sources: a field's values
 // are read once for all of them (a column). A document indexed without
 // doc values, or a field kept without them, is read from its source.
-// An aggregation dvRows cannot collect (a script; a filter bleve cannot
+// An aggregation dvRows cannot collect (a script; a filter Goardex cannot
 // answer exactly) fails with errDVRows, and the shard collects from the
 // documents instead.
 
@@ -165,24 +165,18 @@ func (s *dvSrc) columns(fields []string) error {
 	}
 	var r *esDVReader
 	if len(dv) > 0 {
-		var err error
-		if r, err = s.v.dvReader(dv); err != nil {
-			return err
-		}
+		r = s.v.dvReader(dv)
 	}
 	for i, n := range s.nums {
-		loaded := r != nil && r.load(n)
-		if r != nil && r.err != nil {
-			return r.err
+		if r != nil {
+			r.load(n)
 		}
 		j := 0 // the next field of dv
 		for k, field := range fields {
 			col := cols[k]
 			ok := false
 			if j < len(dv) && dv[j] == field {
-				if loaded {
-					col.vals, ok = r.values(j, col.vals)
-				}
+				col.vals, ok = r.values(j, col.vals)
 				j++
 			}
 			if !ok {
@@ -242,7 +236,7 @@ func (s *dvSrc) doc(i int) *esDoc {
 }
 
 // exactScan answers a search that wants no hits (size 0) from the view
-// alone, when bleve gives its query's matches exactly: their number,
+// alone, when Goardex gives its query's matches exactly: their number,
 // and their aggregations from doc values. False: evaluate it.
 func exactScan(sess *Session, c *esCompiled, q *ESScanRPC, view *esIxView) (*ESScanResp, bool) {
 	if view == nil || view.r == nil || q.Size != 0 || len(q.After) > 0 || q.DFS || q.Scroll ||
@@ -281,5 +275,5 @@ func exactScan(sess *Session, c *esCompiled, q *ESScanRPC, view *esIxView) (*ESS
 	return resp, true
 }
 
-// exactScans counts the searches a shard answered from bleve alone.
+// exactScans counts the searches a shard answered from Goardex alone.
 var exactScans atomic.Int64

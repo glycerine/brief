@@ -103,7 +103,7 @@ func TestShard_IndexBehindTheOpLogIsRebuilt(t *testing.T) {
 		t.Fatalf("the op log was not truncated (floor %d): the test does not do what it is for", low)
 	}
 	s.Close()
-	if err := os.RemoveAll(filepath.Join(dir, "bleve")); err != nil {
+	if err := os.RemoveAll(filepath.Join(dir, "goardex")); err != nil {
 		t.Fatal(err)
 	}
 

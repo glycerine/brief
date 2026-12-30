@@ -1,4 +1,4 @@
-# Brief: distributed full text search on Tube, Bleve and YogaDB
+# Brief: distributed full text search on Tube, Goardex and YogaDB
 
 Status: phases 1-4 built and tested (2026-12-06); since then shard
 split, snapshots, PIT, DFS and the OpenSearch-compatible API
@@ -15,7 +15,7 @@ already exist:
 | `tube` | Raft. Holds membership (via `czar.go` / `RMember` / `ReliableMembershipList`) and a small amount of control-plane state. Nothing else. |
 | `tube/storesync` + `jsync` | Bulk copying of whole shard directories (pre-copy, directory sync, delta transfer of only the chunks that differ). |
 | `yogadb` | Per-shard document store and the source of truth: `_source` documents, per-doc versions, and the shard's operation log. |
-| `bleve` (scorch) | Per-shard inverted index. A derived, rebuildable artifact of the yogadb store. |
+| Goardex | Per-shard inverted index. A derived, rebuildable artifact of the yogadb store. |
 
 The single most important rule:
 
@@ -40,7 +40,7 @@ Goals
 - Elasticsearch-like document model: indexes, JSON documents with ids,
   mappings, index/update/delete by id, `_bulk`, real-time get by id,
   near-real-time search with BM25 scoring, sorting, pagination
-  (`search_after`), facets/aggregations to the extent bleve supports them.
+  (`search_after`), facets/aggregations as implemented by Brief.
 - No acknowledged write is lost unless all R members of one copyset lose
   their disks at the same time.
 - Probability of data loss under correlated failure (power loss, rack loss,
@@ -81,7 +81,7 @@ Non-goals (first version)
 | node | One `brief` process with its own disk. Identified by its tube peer id / name. |
 | failure domain | A label (rack, PDU, zone) in the node's config. Copysets never put two members in the same domain. |
 | index | A named collection of documents with one mapping. |
-| shard | A hash range of one index. The unit of placement, replication and recovery. Holds one yogadb store and one bleve index. |
+| shard | A hash range of one index. The unit of placement, replication and recovery. Holds one yogadb store and one Goardex index. |
 | replica | One copy of a shard on one node. Exactly one replica of each shard is the **primary**; the rest are **backups**. |
 | copyset | An ordered set of R nodes in distinct failure domains. Every replica of a shard lives on the members of exactly one copyset. |
 | spare | A live member that belongs to no copyset. Spares are the replacements for failed copyset members. |
@@ -109,7 +109,7 @@ on one `rpc_hybrid` server:
                     |  coordinator   (ingest router, query     |
                     |                 root, fetch phase)       |
                     |  shard host    (primary/backup replicas: |
-                    |                 yogadb + bleve per shard)|
+                    |                 yogadb + Goardex per shard)|
                     |  controller    (only active on the lease |
                     |                 holder)                  |
                     |  RMember       (tube membership client)  |
@@ -134,7 +134,7 @@ Tube tables, all in tablespace `brief`:
 | Table / key | Contents | Size | Write rate |
 |---|---|---|---|
 | membership (czar) | `ReliableMembershipList`: live nodes, their URLs, failure domains (in `PeerDetail`), member leases, `RMVersionTuple` / `TenureEpoch`. Maintained by `czar.go`, unchanged. | ~200 B/node | lease renewals ride the czar; list changes only on join/leave/expiry |
-| `brief-catalog/<index>` | Index settings: mapping JSON (bleve `IndexMapping`), shard count (power of 2), R, refresh interval, durability mode, creation/delete state. | ≤64 KiB per index (enforced) | per DDL operation |
+| `brief-catalog/<index>` | Index settings: ES mapping and shard options JSON, shard count (power of 2), R, refresh interval, durability mode, creation/delete state. | ≤64 KiB per index (enforced) | per DDL operation |
 | `brief-copysets/<csid>` | Copyset record (§6): members in order, state, `term`, per-shard primary and in-sync set, recovery targets. | ~100 B + ~40 B per shard | on failure, recovery completion, rebalance |
 | `brief-shardmap/<index>` | shard number → csid. | ~8 B per shard | on index create, shard split, shard move |
 | `brief-ctl/leader` | Controller lease (CAS with `leaseDur`, like the czar key). | tiny | lease renewal every few seconds |
@@ -164,7 +164,7 @@ As built:
 
 - documents, `_bulk` bodies, update scripts, deletes
 - the per-shard operation log and its replication stream
-- bleve segments, yogadb files, shard recovery copies (storesync/jsync)
+- Goardex segments, yogadb files, shard recovery copies (storesync/jsync)
 - queries, partial results, fetched documents
 - per-shard checkpoints (local and global), refresh notifications, stats
 
@@ -182,7 +182,7 @@ Each shard replica is one directory:
 ```
 <datadir>/shards/<index>/<shard>/<incarnation>/
     docs.yoga/      yogadb FlexDB  (source of truth)
-    bleve/          bleve scorch index (derived)
+    goardex/        Goardex segments and manifest (derived)
     SHARD           small file: index uuid, shard, incarnation, last known term
 ```
 
@@ -191,7 +191,7 @@ replica directory is never reused across a copyset membership change
 except as a jsync base (§9.3), which keeps "old bytes masquerading as
 current" impossible.
 
-One yogadb and one bleve per shard (not per node) because:
+One yogadb and one Goardex per shard (not per node) because:
 
 - A shard is the unit of movement. A whole directory is what
   `storesync.PushStore` / pre-copy already know how to ship, with jsync
@@ -218,7 +218,7 @@ c/<client>        -> a coordinator's floor (it is done with the requests below),
   directly, no index refresh needed.
 - `o/*` is the shard's operation log (Elasticsearch's translog plus its
   soft-delete history, in one place). It is truncated below
-  `min(GCP, retention leases, bleve-persisted-seqno)`.
+  `min(GCP, retention leases, indexed-seqno)`.
 - A write applies `d/<docid>` and `o/<seqno>` in one yogadb write
   transaction (`db.Update`), so the two never disagree.
 - Large `_source` values land in yogadb's VLOG (Blake3-checked), which
@@ -227,22 +227,20 @@ c/<client>        -> a coordinator's floor (it is done with the requests below),
   does not rely on HLC for correctness: (term, seqno) is the order. HLC is
   still useful for `ymerge_into`-style offline repair.
 
-### 5.2 bleve per shard
+### 5.2 Goardex per shard
 
-- scorch index, mapping from the catalog. `_source` is **not** stored in
-  bleve (fields are `Store: false` unless needed for highlighting); bleve
-  holds the inverted index, doc values for sorting/faceting, and the doc
-  id. The fetch phase reads `_source` from yogadb.
-- The shard host feeds bleve from `o/*` in seqno order, in batches. Each
-  `bleve.Batch` also does `SetInternal("brief-seq", <last seqno in batch>)`,
-  which scorch commits atomically with the batch. On restart, the indexer
-  resumes from `GetInternal("brief-seq")+1`, replaying `o/*`. bleve may lose
-  its last unpersisted segment in a crash; yogadb's log covers that gap.
-- Refresh: a batch is searchable as soon as `Batch()` returns (scorch
-  introduces the in-memory segment). The refresh interval (default 1 s)
-  is therefore just the batching cadence of the shard's indexer goroutine.
-- bleve is derived state. If its directory is lost or corrupt, the shard
-  rebuilds it from `d/*` locally, without network traffic.
+The shard indexer consumes the YogaDB operation log in batches. Each batch
+declares the fields it needs, builds a Goardex segment and publishes a
+view of the segments with older document versions masked. The view includes
+the live field statistics used by Brief's BM25 scorer. A point-in-time
+search keeps a reference to its view across later writes and merges.
+
+On disk, the shard syncs each new segment before replacing the manifest
+that lists the files, their field paths and the indexed sequence number.
+On restart, it verifies the segments and replays the log above that
+checkpoint. A missing index starts at zero. If the needed log entries have
+expired, the indexer rebuilds from the documents in YogaDB. See
+[the conversion report](CONVERT_TO_GOARDEX.md) for migration details.
 
 ---
 
@@ -457,7 +455,7 @@ After promotion, backups may hold ops above the new primary's position
 2. For every seqno in `(GCP, max]` on any replica, takes the doc ids
    affected and sends **its own** current `d/<docid>` (or a tombstone if
    absent) stamped with the new term. Backups overwrite, rewrite their
-   `o/*` tail to the primary's, and reindex those docs in bleve.
+   `o/*` tail to the primary's, and reindex those docs in Goardex.
 3. Continues seqno assignment above its own maximum.
 
 Because only docs touched above GCP can differ, resync is proportional to
@@ -478,18 +476,11 @@ Real-time; no refresh needed.
 Two (or three) phases, Quickwit "root/leaf" style; any node can be root.
 
 0. **Pre-search (optional, for global BM25 statistics).** For
-   `search_type=dfs` the root collects per-shard term statistics. bleve
-   already implements this inside `IndexAlias` (`preSearch` /
-   `constructBM25PreSearchData`), so Brief implements a `remoteShard` type
-   that satisfies the subset of `bleve.Index` that `indexAliasImpl` calls
-   (`SearchInContext`, `Mapping`, `DocCount`) by RPC, and puts remote shards
-   in an alias. Default is shard-local statistics (like ES
+   `search_type=dfs` the root collects per-shard term statistics. Default is shard-local statistics (like ES
    `query_then_fetch`), which is cheaper and fine for evenly hashed shards.
 1. **Query.** Root picks one replica per shard, sends the request with
    `size = from+size` (or `search_after`), each leaf returns top hits as
-   (docid, score, sort values, shard), plus facet partials. Root merges
-   (bleve's alias merge already handles score/sort merging and facet
-   combination).
+   (docid, score, sort values, shard), plus facet partials. Brief merges the hits and aggregation partials.
 2. **Fetch.** Root fetches `_source` for the final page from yogadb on the
    replicas that answered phase 1 (same replica, so the doc version matches
    the hit), and highlights if requested.
@@ -497,19 +488,19 @@ Two (or three) phases, Quickwit "root/leaf" style; any node can be root.
 Replica choice: rendezvous hashing of (query-cache key, replica) among
 in-sync replicas, as Quickwit does for split affinity, so the same
 shard/filter tends to hit the same replica and its warm OS page cache and
-bleve caches; falls over to the next-ranked replica on timeout. Adaptive
+Goardex caches; falls over to the next-ranked replica on timeout. Adaptive
 backoff steers away from replicas with long queues (ES adaptive replica
 selection).
 
 Partial results: if a shard has no reachable replica before the deadline,
 the result lists it in `_shards.failed` unless `allow_partial=false`.
 
-Read-your-writes: a shard answers a search from its bleve index once
+Read-your-writes: a shard answers a search from its Goardex index once
 that covers every committed write (the index view pins at the LCP), so
 a search after an acknowledged write sees it.
 
 Deep pagination uses `search_after` with a point-in-time: the leaf pins
-a scorch snapshot (an `IndexReader`) under a PIT id with a TTL. Pinned
+an immutable index view under a PIT id with a TTL. Pinned
 snapshots stay on the node that owns them; there is no PIT state in
 Tube.
 
@@ -534,7 +525,7 @@ R-1 in-sync replicas (subject to `wait_for_active_shards`).
 ### 9.2 Local recovery after restart
 
 1. Open yogadb (its WAL recovery restores `d/`, `o/`, `m/`).
-2. Open bleve; replay `o/*` above `brief-seq` into bleve.
+2. Open Goardex; replay `o/*` above the manifest checkpoint into Goardex.
 3. Read the copyset record. If still a member, contact each shard's
    primary with `(lcp, term)`:
    - If the primary still has `o/*` from `lcp+1` (it does, if the
@@ -560,9 +551,7 @@ donors' disks and NICs work in parallel):
    still while it keeps serving; pushes the `docs.yoga` directory via
    `storesync.PushStore` (jsync); ends the snapshot (`EndSnapshot`) and
    ships the snapshot WAL that the taker replays (`InjestSnapshotWAL`).
-   The donor also creates a consistent bleve copy (`IndexCopyable.CopyTo`,
-   or a pinned scorch snapshot whose segment files are immutable and so
-   jsync-friendly) and pushes it.
+   The taker rebuilds its index from the copied store.
 2. **Catch-up**: the donor places a retention lease at the snapshot's
    seqno and streams `o/*` from there; the taker applies them as a
    backup, while new writes also stream to it (it is a member but not yet
@@ -571,7 +560,7 @@ donors' disks and NICs work in parallel):
    taker into `InSync`. When all shards are in sync, the controller sets
    the copyset `Healthy` and the retention leases are released.
 
-Option `rebuild_index_locally`: ship only `docs.yoga` and rebuild bleve on
+Option `rebuild_index_locally`: ship only `docs.yoga` and rebuild Goardex on
 the taker from `d/*`. Trades taker CPU for network and donor disk; better
 when the network, not CPU, is the bottleneck.
 
@@ -583,7 +572,7 @@ protocol. Both use `rebuild_index_locally`.
     taker's store. The staging directory is seeded with the taker's own
     files, so a restarted member receives only the chunks that changed.
   - The taker swaps the image in by rename after checking that the index
-    UUID matches, rebuilds bleve, and catches up from the image's LCP with
+    UUID matches, rebuilds Goardex, and catches up from the image's LCP with
     the ordinary op stream. The yogadb snapshot WAL is discarded rather
     than shipped, because brief's own op log already covers those writes.
   - While copying, and until it has replayed to within `MaxRetainOps`, the
@@ -657,7 +646,7 @@ or an object store):
 
 - Per shard, from any in-sync replica: yogadb `BeginSnapshot`, push the
   files with jsync (only changed chunks since the last snapshot travel),
-  `EndSnapshot` + WAL; bleve segment files are immutable and dedupe
+  `EndSnapshot` + WAL; Goardex segment files are immutable and dedupe
   naturally.
 - The snapshot manifest (list of shard snapshots, their seqnos and blake3
   roots) is written to the backup target, and only a pointer to the latest
@@ -711,7 +700,7 @@ These are what tests, porcupine histories and (eventually) TLA+ check.
    only on membership and admin events. A test asserts that ingesting
    1,000,000 docs into a running simnet cluster produces zero Tube writes
    beyond lease renewals.
-6. **bleve ⊆ yogadb**: the bleve index of a replica reflects exactly the
+6. **Goardex ⊆ yogadb**: the Goardex index of a replica reflects exactly the
    docs of `d/*` up to its `brief-seq`; never a doc version that yogadb
    does not hold.
 7. **Per-document linearizability** for get-by-id / index / delete with
@@ -738,7 +727,7 @@ POST   /<index>/_update/<id>          {doc:{...}}
 DELETE /<index>/_doc/<id>
 GET    /<index>/_doc/<id>
 POST   /_bulk                         NDJSON
-POST   /<index>/_search               {query (bleve query DSL), size, from|search_after,
+POST   /<index>/_search               {query (OpenSearch query DSL), size, from|search_after,
                                        sort, facets, highlight, min_seqno}
 POST   /<index>/_split                {shards: 2^(k+1)}
 GET    /_cluster/health | /_cat/copysets | /_cat/shards | /_cat/recovery
@@ -753,7 +742,7 @@ copyin` make an index of files whose text is english (FilesMappings).
 Brief's own API, under `/_brief/`, keeps only what that API has no place
 for: the node's root (`data_dir`), `/_cluster/health`, the `_cat` views
 of nodes, indexes, shards and copysets, and drain. (It once had its own
-indexes, with bleve mappings and the bleve query DSL; they are gone.)
+indexes, with Bleve mappings and the Bleve query DSL; they are gone.)
 Built in the OpenSearch-compatible API: `_split`, `_snapshot`/restore,
 `search_after` and point in time, and the full aggregation set
 (DETAILED_DESIGN §20, §21). Also built: `_cat/recovery`,
@@ -775,7 +764,7 @@ tube/brief_full_text_search/
   tubectl.go           ControlPlane over Tube KV
   membership.go        Membership interface, in-memory membership
   tubemember.go        membership from Tube's RMember
-  shard.go             shard replica: yogadb doc store + op log + bleve indexer
+  shard.go             shard replica: yogadb doc store + op log + Goardex indexer
   replication.go       primary pumps, backup apply, resync, page copy, shrink/join, GCP
   filecopy.go          file-level shard copy via storesync/jsync
   transport.go         data-plane transport interface, in-memory network
@@ -807,7 +796,7 @@ API that OpenSearch-Dashboards runs on (OPENSEARCH_DASH_SPEC.md).
 
 ## 15. Phased plan
 
-1. Single node: shard = yogadb + bleve, oplog + indexer + crash recovery,
+1. Single node: shard = yogadb + Goardex, oplog + indexer + crash recovery,
    JSON API. Test: kill -9 during bulk, restart, index equals `d/*`.
 2. Static cluster: catalog/placement in Tube, copyset construction,
    coordinator routing, primary/backup replication, scatter-gather search.

@@ -9,9 +9,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/glycerine/bleve/v2"
-	"github.com/glycerine/bleve/v2/search/query"
 )
 
 // esReply is an ES search reply, read for tests.
@@ -65,54 +62,41 @@ func (c *testCluster) search(index, body string) *esReply {
 	return r
 }
 
-// shardIndexSearch runs req on the shard's own bleve index: what it holds,
-// for tests of the shard (searches are the ES API's).
-func shardIndexSearch(t testing.TB, s *Shard, req *bleve.SearchRequest) *bleve.SearchResult {
-	t.Helper()
-	s.imu.Lock()
-	idx := s.idx
-	s.imu.Unlock()
-	res, err := idx.SearchInContext(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res
-}
-
 // search lists, by id, the documents of shard s whose text holds any word
 // of q, as the ES standard analyzer splits it: "field:word" looks in that
 // field, a bare word in every field.
 func search(t *testing.T, s *Shard, q string) []string {
 	t.Helper()
 	s.imu.Lock()
-	fs, err := s.idx.Fields()
+	view := s.idx.view
 	s.imu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var fields []string
-	for _, f := range fs {
-		if !strings.HasPrefix(f, "_") && !strings.Contains(f, "\x00") {
+	for f := range view.stats {
+		if !strings.HasPrefix(f, "_") {
 			fields = append(fields, f)
 		}
 	}
-	var qs []query.Query
+	seen := map[string]bool{}
 	for _, w := range strings.Fields(q) {
 		in := fields
 		if i := strings.IndexByte(w, ':'); i > 0 {
 			in, w = []string{w[:i]}, w[i+1:]
 		}
 		for _, f := range in {
-			m := bleve.NewMatchQuery(w)
-			m.SetField(f)
-			qs = append(qs, m)
+			for _, term := range analyze(w) {
+				nums, ok := view.postings(f, term)
+				if !ok {
+					t.Fatal("postings lookup failed")
+				}
+				for _, n := range nums {
+					seen[view.id(n)] = true
+				}
+			}
 		}
 	}
-	req := bleve.NewSearchRequest(bleve.NewDisjunctionQuery(qs...))
-	req.Size = 1000
 	var ids []string
-	for _, h := range shardIndexSearch(t, s, req).Hits {
-		ids = append(ids, h.ID)
+	for id := range seen {
+		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	return ids

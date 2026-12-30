@@ -11,7 +11,7 @@ import (
 
 // Every index is an ES index: one made by Node.CreateIndex (as
 // LocalCluster.LoadDocs makes them) has an ES definition, so its fields
-// are mapped dynamically as they arrive and ES queries search its bleve
+// are mapped dynamically as they arrive and ES queries search its Goardex
 // index rather than scanning every document.
 func TestESOnly_CreateIndexMakesAnESIndex(t *testing.T) {
 	ctx := context.Background()
@@ -105,9 +105,9 @@ func TestESOnly_NativeAPIHasNoIndexes(t *testing.T) {
 
 // A node has one way to write documents and one to search them: WriteDocs
 // writes as the ES API does (fields mapped first), and searches are the
-// ES API's. Node.Bulk (a write that skips mapping) and Node.Search (bleve
+// ES API's. Node.Bulk (a write that skips mapping) and Node.Search (Goardex
 // queries, a second query language) are not part of its API.
-func TestESOnly_NodeHasOneWriteAndNoBleveSearch(t *testing.T) {
+func TestESOnly_NodeHasOneWriteAndNoGoardexSearch(t *testing.T) {
 	nt := reflect.TypeOf(&Node{})
 	for _, m := range []string{"Bulk", "Search"} {
 		if _, ok := nt.MethodByName(m); ok {
@@ -118,6 +118,6 @@ func TestESOnly_NodeHasOneWriteAndNoBleveSearch(t *testing.T) {
 		t.Error("no Node.WriteDocs")
 	}
 	if _, ok := reflect.TypeOf(&Shard{}).MethodByName("Search"); ok {
-		t.Error("Shard.Search (bleve queries) is exported")
+		t.Error("Shard.Search (goardex queries) is exported")
 	}
 }

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	brief "github.com/glycerine/rpc_hybrid/tube/brief_full_text_search"
+	brief "github.com/glycerine/brief"
 )
 
 // webdemo runs "brief webdemo": a search-engine style page for an index.

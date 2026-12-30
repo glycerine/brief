@@ -32,7 +32,7 @@ type esDoc struct {
 	rec   *DocRec
 	src   map[string]any
 	ord   int // position in id order within the shard scan
-	// num: 1 + the doc's bleve document number in the search's view,
+	// num: 1 + the doc's Goardex document number in the search's view,
 	// when the view indexes this version of it (0: unknown)
 	num  int32
 	len  map[string]int
@@ -56,7 +56,7 @@ type esEnv struct {
 	// matched (os_highlight.go); bool then evaluates every clause
 	hl *hlRecorder
 	// ix, in the shard phase, is the search's view of the replica's
-	// bleve index, from which candidates and statistics come
+	// Goardex index, from which candidates and statistics come
 	// (es_ixview.go)
 	ix *esIxView
 	// docIDs: each doc's Lucene doc id by ord, when nested objects take
@@ -1675,7 +1675,7 @@ func matchQuery(kind string, fields []string, p map[string]any) (esQuery, error)
 			} else {
 				e.hlText(field, kind, qt, slop)
 			}
-			// the doc's tokens, made only if bleve cannot say (phrases,
+			// the doc's tokens, made only if Goardex cannot say (phrases,
 			// prefixes, a doc the view does not hold as stored)
 			var toks []string
 			dl := -1
@@ -2181,7 +2181,7 @@ func (p *qsParser) parseOr() (esQuery, error) {
 	if len(cls) == 1 && !cls[0].mustNot {
 		return cls[0].q, nil
 	}
-	// bleve narrows it as a bool query: the must clauses intersect and,
+	// Goardex narrows it as a bool query: the must clauses intersect and,
 	// with none, one of the should clauses must match
 	var must, should []esQuery
 	for _, c := range cls {

@@ -36,9 +36,9 @@ func exactDoc(r *rand.Rand, i int) WriteReq {
 	return WriteReq{Op: OpIndex, ID: fmt.Sprintf("d%03d", r.Intn(150)), Source: b}
 }
 
-// What bleve answers alone (a size-0 search: exactScan's exact set, and
+// What Goardex answers alone (a size-0 search: exactScan's exact set, and
 // aggregations from doc values) is what evaluating the documents gives:
-// the count, and every aggregation's response, for each query bleve
+// the count, and every aggregation's response, for each query Goardex
 // answers exactly, as random writes, updates and deletes go on. A query
 // it cannot answer exactly is left to the documents.
 func TestES_ExactScanEqualsDocuments(t *testing.T) {
@@ -136,7 +136,7 @@ func TestES_ExactScanEqualsDocuments(t *testing.T) {
 			}
 			docAggs = render(parts)
 
-			// bleve alone
+			// Goardex alone
 			c2, err := compileFor([]byte(exactMapping), qb, nil, nil, now)
 			if err != nil {
 				t.Fatal(err)
@@ -147,7 +147,7 @@ func TestES_ExactScanEqualsDocuments(t *testing.T) {
 				return int64(len(hits)), docAggs, nil, false
 			}
 			if resp.Total != int64(len(hits)) {
-				t.Fatalf("round %d %s: bleve counts %d, the documents %d", round, qs, resp.Total, len(hits))
+				t.Fatalf("round %d %s: goardex counts %d, the documents %d", round, qs, resp.Total, len(hits))
 			}
 			var dvParts map[string]*aggPart
 			if err := decodeJSONNumber(resp.Aggs, &dvParts); err != nil {
@@ -158,17 +158,17 @@ func TestES_ExactScanEqualsDocuments(t *testing.T) {
 		for _, qs := range exact {
 			_, want, got, ok := run(qs)
 			if !ok {
-				t.Fatalf("round %d %s: bleve did not answer", round, qs)
+				t.Fatalf("round %d %s: goardex did not answer", round, qs)
 			}
 			if !reflect.DeepEqual(got, want) {
 				gb, _ := json.Marshal(got)
 				wb, _ := json.Marshal(want)
-				t.Fatalf("round %d %s:\nbleve     %s\ndocuments %s", round, qs, gb, wb)
+				t.Fatalf("round %d %s:\ngoardex     %s\ndocuments %s", round, qs, gb, wb)
 			}
 		}
 		for _, qs := range notExact {
 			if _, _, _, ok := run(qs); ok {
-				t.Fatalf("round %d %s: bleve answered, but cannot exactly", round, qs)
+				t.Fatalf("round %d %s: goardex answered, but cannot exactly", round, qs)
 			}
 		}
 	}

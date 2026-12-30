@@ -265,7 +265,7 @@ type snapIndex struct {
 	Name    string          `json:"name"`
 	UUID    string          `json:"uuid"`
 	Shards  int             `json:"shards"`
-	Mapping json.RawMessage `json:"mapping,omitempty"` // bleve
+	Mapping json.RawMessage `json:"mapping,omitempty"` // Goardex
 	ES      json.RawMessage `json:"es,omitempty"`      // esIndexDef
 	Aliases map[string]any  `json:"aliases,omitempty"`
 	Shard   []*snapShard    `json:"shard"`

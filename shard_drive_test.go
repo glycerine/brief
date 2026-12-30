@@ -51,7 +51,7 @@ func allDocs(sess *Session, t *testing.T, s *Shard) map[string]string {
 	}
 }
 
-// indexAgrees checks that, for every vocabulary word, bleve returns exactly
+// indexAgrees checks that, for every vocabulary word, Goardex returns exactly
 // the docs whose stored source contains it.
 func indexAgrees(t *testing.T, s *Shard, docs map[string]string) {
 	t.Helper()

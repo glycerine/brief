@@ -165,7 +165,7 @@ func (d *webDemo) indexIsEmpty(index string) bool {
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&sr) == nil && sr.Hits.Total.Value == 0
 }
 
-// queryTerms extracts the words of a bleve query string worth
+// queryTerms extracts the words of a query string worth
 // highlighting: field prefixes, operators, excluded (-) terms, wildcard and
 // fuzziness marks are dropped; words are lower-cased and de-duplicated.
 func queryTerms(q string) []string {
