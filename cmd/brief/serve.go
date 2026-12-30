@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
+	brief "github.com/glycerine/brief"
 	"github.com/glycerine/rpc_hybrid/tube"
-	brief "github.com/glycerine/rpc_hybrid/tube/brief_full_text_search"
 )
 
 type serveOpts struct {

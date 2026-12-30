@@ -1,5 +1,5 @@
 // Command brief runs and administers Brief, the distributed full-text
-// search engine in tube/brief_full_text_search.
+// search engine in github.com/glycerine/brief.
 //
 //	brief serve    run a node (Tube-backed), or one in memory (-memonly)
 //	brief admin    administer a cluster over its HTTP API

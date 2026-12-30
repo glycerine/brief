@@ -14,6 +14,7 @@ require (
 	github.com/glycerine/vfs v0.4.2
 	github.com/glycerine/yogadb v0.27.2
 	github.com/glycerine/zapx/v17 v17.2.6-jea-10
+	github.com/go-rod/rod v0.116.2
 	github.com/klauspost/compress v1.20.5
 	golang.org/x/crypto v0.59.0
 )
@@ -67,6 +68,11 @@ require (
 	github.com/templexxx/cpu v0.1.1 // indirect
 	github.com/tinylib/msgp v1.1.2 // indirect
 	github.com/ugorji/go/codec v1.2.12 // indirect
+	github.com/ysmood/fetchup v0.2.3 // indirect
+	github.com/ysmood/goob v0.4.0 // indirect
+	github.com/ysmood/got v0.40.0 // indirect
+	github.com/ysmood/gson v0.7.3 // indirect
+	github.com/ysmood/leakless v0.9.0 // indirect
 	github.com/zeebo/xxh3 v1.1.1-0.20261202184556-c6fdb4dbc380 // indirect
 	go.etcd.io/bbolt v1.4.0 // indirect
 	golang.org/x/net v0.63.0 // indirect

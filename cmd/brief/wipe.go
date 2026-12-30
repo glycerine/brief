@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	brief "github.com/glycerine/brief"
 	"github.com/glycerine/rpc_hybrid/tube"
-	brief "github.com/glycerine/rpc_hybrid/tube/brief_full_text_search"
 )
 
 // wipeCmd runs "brief wipe": it deletes every record earlier brief

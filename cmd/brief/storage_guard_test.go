@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	brief "github.com/glycerine/rpc_hybrid/tube/brief_full_text_search"
+	brief "github.com/glycerine/brief"
 )
 
 // brief index and brief admin put/bulk/load never read from the node's

@@ -24,9 +24,10 @@ Our brief is now able to run OSD. [See the OSD section below](#osd) and the "bri
 ![image](brief_web_search.png)
 
 ~~~
-# install brief:
-git clone https://github.com/glycerine/rpc_hybrid
-cd rpc_hybrid/tube && make # build the 'brief' full-text-search tool. installs into $GOPATH/bin
+# Install Brief from the root of this repository.
+go install ./cmd/brief
+# Install Tube separately if needed.
+go install github.com/glycerine/rpc_hybrid/tube/cmd/tube
 
 # start a tube (Raft) node, if you don't already have a tube cluster running, with:
 tube -demo &> log.tube.demo & # omit if tube cluster already available.
@@ -41,8 +42,7 @@ tube -demo &> log.tube.demo & # omit if tube cluster already available.
 brief serve &> log.brief.serve &
 
 # add documents
-brief index docs brief_full_text_search/ # use the local source repo, just as an example
-# says: indexed 222 files from 1 path(s) into docs
+brief index docs ./cmd/brief # use the CLI source as an example
 
 brief webdemo  # searches the brief serve node at http://localhost:9200 by default (-backend URL for another)
 # says: brief webdemo: open http://127.0.0.1:8080/ (searching index "docs" via http://localhost:9200)
