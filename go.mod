@@ -55,6 +55,8 @@ require (
 	github.com/glycerine/vellum v1.2.1-jea-01 // indirect
 	github.com/glycerine/zygomys/v9 v9.6.4 // indirect
 	github.com/golang/snappy v1.0.0 // indirect
+	github.com/jpg/goardex v1.0.0 // indirect
+	github.com/jpg/goaring v1.0.0 // indirect
 	github.com/json-iterator/go v0.0.0-20171115153421-f7279a603ede // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/minio/minlz v1.3.3 // indirect
