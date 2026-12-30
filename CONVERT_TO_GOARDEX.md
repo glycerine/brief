@@ -1,5 +1,119 @@
 # Brief on Goardex 1.0.0
 
+## Concurrent search throughput
+
+**Goardex and Bleve delivered similar throughput at 16 and 32 clients.**
+On four shards of the file corpus, 16 clients sustained 256 searches/s
+with Goardex and 255 with Bleve. Doubling the clients to 32 added only
+about 6% throughput while nearly doubling average response time on both
+engines. For this workload, **16 concurrent searches per node** is a
+good starting point when response time matters.
+
+These are complete HTTP searches. Higher **QPS** means more searches
+completed per second. Lower latency means a faster response to each
+client. The latency columns show **Bleve → Goardex** in milliseconds.
+The p50 is the median and p95 shows the slow end of the distribution.
+
+### Mixed file searches across four shards, 20,869 files
+
+| Clients | Bleve QPS | Goardex QPS | QPS change | Mean ms | p50 ms | p95 ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 63.5 | 61.6 | -3.0% | 15.74 → 16.23 | 11.73 → 11.96 | 39.88 → 34.84 |
+| 4 | 170.6 | 164.1 | -3.8% | 23.41 → 24.34 | 12.18 → 11.66 | 58.37 → 61.81 |
+| 16 | 254.6 | 255.9 | +0.5% | 62.22 → 62.25 | 14.93 → 15.50 | 214.43 → 232.63 |
+| 32 | 271.9 | 270.5 | -0.5% | 116.11 → 117.21 | 28.03 → 30.06 | 427.88 → 415.77 |
+| 64 | 296.4 | 271.1 | -8.5% | 212.60 → 231.14 | 61.96 → 56.17 | 787.42 → 826.55 |
+
+At 64 clients, the three short runs spanned 250–304 QPS for Bleve
+and 233–272 QPS for Goardex. The median request finished sooner on
+Goardex, but its average and p95 were higher. For users waiting on
+slower searches, p95 rose above three quarters of a second on both
+engines.
+
+#### Longer check at 64 clients
+
+Because the three-second results varied most at 64 clients, I repeated
+the file mix with two independent 15-second windows per engine. Each
+process went directly to 64 clients after warm-up. The rows are in run
+order.
+
+| Engine | Searches | QPS | Mean ms | p50 ms | p95 ms |
+|---|---:|---:|---:|---:|---:|
+| Goardex | 4,820 | 316.7 | 201.31 | 49.93 | 742.46 |
+| Bleve | 3,997 | 261.2 | 243.50 | 44.42 | 994.85 |
+| Bleve | 4,183 | 275.7 | 231.60 | 51.36 | 993.25 |
+| Goardex | 4,384 | 285.4 | 224.00 | 47.73 | 977.41 |
+
+Goardex handled more searches per second in both longer runs, reversing
+the short-window result. The duration and prior load differed between
+the two experiments, so **neither engine has a clear, repeatable
+throughput advantage at 64 clients**. On both engines p95 approached
+one second in at least one longer run.
+
+### Repeated filtered search on one shard, 5,000 documents
+
+| Clients | Bleve QPS | Goardex QPS | QPS change | Mean ms | p50 ms | p95 ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 189.0 | 185.7 | -1.8% | 5.29 → 5.39 | 5.22 → 5.30 | 5.65 → 6.21 |
+| 4 | 858.6 | 872.1 | +1.6% | 4.66 → 4.58 | 4.41 → 4.25 | 7.30 → 6.96 |
+| 16 | 1,358.2 | 1,344.6 | -1.0% | 11.77 → 11.89 | 11.66 → 11.86 | 14.88 → 15.11 |
+| 32 | 1,070.9 | 1,087.9 | +1.6% | 29.83 → 29.35 | 29.79 → 29.30 | 34.87 → 34.52 |
+| 64 | 931.3 | 920.1 | -1.2% | 68.43 → 69.21 | 68.72 → 69.35 | 78.86 → 79.28 |
+
+Both engines peaked at 16 clients among the levels tested. At 64 clients,
+throughput dropped by about a third from that peak and mean latency rose
+from about 12 ms to 69 ms. Switching engines changed throughput by less
+than 2% at every level on this query. The earlier single-request shard
+timings below isolate just the internal search phase and do not predict
+the capacity of the HTTP service under concurrent load.
+
+### How the search measurements were taken
+
+The client and one in-memory Brief node ran on the same 48-thread host.
+Each client sent one HTTP POST to `/bench/_search` at a time over loopback,
+starting the next immediately after consuming and checking the previous
+reply. The clock includes HTTP, query compilation, shard work, merging,
+returning the ten best hits with sources, and client-side JSON validation.
+The client requested exact hit counts. These results describe a warmed,
+read-only node. They exclude indexing, inter-node RPC and WAN latency.
+
+- **Filtered search** repeats the earlier scored `fox river` match with a
+  `tag=b` filter over the same seeded 5,000 documents on one shard. It
+  matches 918 documents.
+- **File search** uses four shards and the 20,869 files in
+  `test_vectors/corpus.tar.gz`. Fixed IDs keep shard placement stable.
+  Requests cycle globally through eight scored body matches. The six
+  two-word searches use the default OR operator. The two broader terms
+  occur frequently in the archive's generated text.
+
+| Body match | shard index | search query | cluster node | request error | context time | file data | eap | bgf |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hits | 298 | 202 | 334 | 561 | 500 | 415 | 3,380 | 3,354 |
+
+Each run waited for every shard to finish indexing, warmed each query,
+then warmed one request per client before each timed window. Clients
+started together, issued requests for three seconds and finished any
+outstanding requests. QPS divides completed searches by wall time
+including that final drain. Latencies were recorded per request. Each
+entry in the client-count tables is the median of three independent runs
+of that metric.
+A p95 of 100 ms means 95% of requests finished within 100 ms in the
+corresponding run. The percentiles for the file mix combine narrow and
+broad queries. Short runs make small differences uncertain.
+
+To reproduce, copy `search_throughput_test.go` unchanged into a clean
+checkout of Bleve baseline `926ec97` and use the same file with Goardex
+`6bd54e8`. Run the command below in each repository root, one process
+at a time. The order here was Bleve, Goardex, Goardex, Bleve, Bleve,
+Goardex. Each process runs both workloads in ascending client counts.
+
+```sh
+BRIEF_SEARCH_WINDOW=3s go test . -run '^TestSearchThroughput$' -v -count=1 -timeout=5m
+BRIEF_SEARCH_WINDOW=15s go test . -run '^TestSearchThroughput$/^files$/^clients_64$' -v -count=1 -timeout=5m
+```
+
+## Indexing and aggregation summary
+
 **Goardex cut in-memory indexing time by 62% and indexed dashboard latency
 by 47%.** The result changed on the bundled file corpus. Search visibility
 took 6–10% longer and the index alone used 3.3–3.4 times as much disk.
@@ -134,7 +248,14 @@ BRIEF_COMPARE_INGEST=test_vectors/corpus.tar.gz go test . -run '^TestIngestSpeed
 - **ShardCommit** times ten-document YogaDB commits on disk while indexing runs asynchronously. ShardCommit3 runs three independent shards concurrently. Neither measures time to search visibility.
 - **TestIngestSpeed** sends 106 prebuilt bulk requests with four in flight to a one-node disk cluster. Both copy-in and by-path runs check that all 20,869 documents in the bundled archive are searchable. Disk sizes count allocated bytes after settling and close, in decimal MB.
 
-## Verification
+## Search benchmark verification
+
+All 116,917 timed searches passed across the six sweeps and four longer
+runs. Every response returned ten hits, the expected number of successful
+shards and the same total as its warm-up query. The logged totals agreed
+across both engines. The benchmark checks counts, not ranked hit identities.
+
+## Conversion verification before the throughput benchmark
 
 - `go test ./... -count=1 -timeout=30m -json` passed. The test log has 704 passing top-level tests and 1,459 passing subtests. Eight top-level tests were skipped by their normal environment gates (corpus, compression, comparison and OpenSearch Dashboards tests). The existing `mpp_keyword` subtest also skipped. The ingestion test ran separately with its corpus enabled.
 - `go vet ./...` passed. A focused race run covered Goardex generations and failed batches, exact aggregation and scan equivalence, pinned searches and concurrent shard close. A separate run with `-tags synctest` covered the DST, Tube conformance, Tube table and synctest tests.
