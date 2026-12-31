@@ -78,8 +78,8 @@ type esFieldIx struct {
 // esPositions is a term's positions in the field: for each document
 // (Goardex numbers, ascending) holding it, its positions (1-based,
 // counting stop words, ascending) are pos[off[i]:off[i+1]]; an empty
-// run means unknown (no term vectors: the document was indexed before
-// them; or the field has several values, which a phrase cannot span).
+// run means unknown (the document was indexed before the field was text;
+// or the field has several values, which a phrase cannot span).
 type esPositions struct {
 	docs []int32
 	off  []int32
@@ -97,8 +97,10 @@ func (p *esPositions) of(num int32) ([]int32, bool) {
 	return ps, len(ps) > 0
 }
 
-// esPostings holds ascending document numbers for one term.
-type esPostings struct{ docs []int32 }
+// esPostings holds ascending document numbers for one term, and how often
+// each document's text has it: 0 if the document was indexed before the
+// field was text.
+type esPostings struct{ docs, freq []int32 }
 
 // ixViewOf waits until the shard's index covers every write committed
 // so far (the store and the index then agree; a write racing the search
@@ -256,11 +258,10 @@ func (fx *esFieldIx) read(term string) *esPostings {
 	if len(term) > 65535 {
 		return nil
 	}
-	docs, ok := fx.v.r.postings(fx.path, term)
-	if !ok {
+	p, _, err := fx.v.r.find(fx.path, term, false)
+	if err != nil {
 		return nil
 	}
-	p := &esPostings{docs: docs}
 	fx.post[term] = p
 	return p
 }
@@ -285,14 +286,11 @@ func (e *esEnv) termStats(d *esDoc, field, term string) (tf, dl int, ok bool) {
 	if i == len(p.docs) || p.docs[i] != num {
 		return 0, -1, true
 	}
-	// Only decode vectors for documents surviving the other filters.
-	seg, doc := fx.v.r.locate(num)
-	vec, found := seg.fields[field].vector.At(doc)
-	if !found {
+	if p.freq[i] == 0 {
 		return 0, 0, false
 	}
-	count, length := vectorTerm(vec, term, nil)
-	return int(count), int(length), true
+	seg, doc := fx.v.r.locate(num)
+	return int(p.freq[i]), seg.fields[field].words.Length(doc), true
 }
 
 // prefixed lists the field's terms starting with p, in order (at most
@@ -341,21 +339,17 @@ func (fx *esFieldIx) matching(prefix string, re *regexp.Regexp) ([]int32, bool) 
 }
 
 // positions reads the term's positions in every document of the field
-// holding it, from the index's term vectors, once a search.
+// holding it, once a search.
 func (fx *esFieldIx) positions(term string) *esPositions {
 	if p, ok := fx.pos[term]; ok {
 		return p
 	}
-	post := fx.read(term)
-	if post == nil {
+	if len(term) > 65535 {
 		return nil
 	}
-	p := &esPositions{docs: post.docs, off: make([]int32, 1, len(post.docs)+1)}
-	for _, num := range post.docs {
-		seg, d := fx.v.r.locate(num)
-		vec, _ := seg.fields[fx.path].vector.At(d)
-		vectorTerm(vec, term, &p.pos)
-		p.off = append(p.off, int32(len(p.pos)))
+	_, p, err := fx.v.r.find(fx.path, term, true)
+	if err != nil {
+		return nil
 	}
 	if fx.pos == nil {
 		fx.pos = map[string]*esPositions{}
