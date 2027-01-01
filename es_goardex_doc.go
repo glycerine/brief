@@ -1,7 +1,6 @@
 package brief
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -19,14 +18,16 @@ const esKeywordMax = 256
 // esLongValue is the term of every long non-text value.
 const esLongValue = "\x00long"
 
-// Goardex indexes the distinct terms of each field as keywords. This
-// preserves Brief's analyzers and gives us a dictionary for regex and
-// prefix expansion. A stored column carries the information needed for
-// ES scoring and phrases, which Matches does not expose.
+// Goardex indexes a text field's tokens, as Brief's analyzers gave them,
+// with their frequencies and positions, and any other field's distinct
+// values as keywords. Both give us a dictionary for regex and prefix
+// expansion.
 type indexField struct {
-	terms      []string
+	terms      []string // the values of a field that is not text
 	numbers    []float64
-	vector, dv []byte
+	tokens     string // a text, as tokenList reads it
+	unplaced   bool   // the tokens' positions say nothing
+	dv         []byte
 	incomplete bool
 }
 type indexRow struct {
@@ -48,8 +49,9 @@ func indexDocument(id string, src map[string]any, fields map[string]*esField, al
 			continue
 		}
 		var x indexField
+		var words []string
 		if isText(f) {
-			x.analyze(f.indexAnalyzer(), vals)
+			words = x.analyze(f.indexAnalyzer(), vals, all)
 		} else {
 			if esHasDocValues(f) {
 				x.dv = esEncodeDV(vals)
@@ -70,10 +72,10 @@ func indexDocument(id string, src map[string]any, fields map[string]*esField, al
 				}
 			}
 		}
-		if len(x.terms) > 0 {
+		if len(x.terms) > 0 || x.tokens != "" {
 			row.fields[path] = x
 			if all {
-				combined = append(combined, x.terms...)
+				combined = append(append(combined, x.terms...), words...)
 			}
 		}
 	}
@@ -83,24 +85,22 @@ func indexDocument(id string, src map[string]any, fields map[string]*esField, al
 	return row
 }
 
-// The vector starts with the field length and a single-value flag.
-// Each distinct term has its frequency and delta-coded positions.
-// Arrays and large fields use the source for phrase verification.
-func (x *indexField) analyze(a *esAnalyzer, vals []any) {
+// analyze lists the field's tokens, and on request returns the distinct
+// ones. Arrays and large fields use the source for phrase verification.
+func (x *indexField) analyze(a *esAnalyzer, vals []any, distinct bool) (words []string) {
 	sc := esAnaScratchPool.Get().(*esAnaScratch)
 	defer func() {
 		if cap(sc.buf) <= 1<<20 && cap(sc.out) <= 1<<20 && cap(sc.bounds) <= 1<<20 {
 			esAnaScratchPool.Put(sc)
 		}
 	}()
-	type occurrence struct {
-		freq, last int
-		positions  []byte
+	var tokens []byte
+	var seen map[string]bool
+	if distinct {
+		seen = map[string]bool{}
 	}
-	var occ []occurrence
-	ids := map[string]int{}
-	length := 0
 	positions := len(vals) == 1
+	last := 0
 	for _, v := range vals {
 		s := scalarString(v)
 		positions = positions && len(s) <= 1<<20
@@ -125,66 +125,22 @@ func (x *indexField) analyze(a *esAnalyzer, vals []any) {
 					x.incomplete = true
 					word = []byte(esLongValue)
 				}
-				j, ok := ids[string(word)]
-				if !ok {
-					j = len(occ)
+				if distinct && !seen[string(word)] {
 					t := string(word)
-					ids[t] = j
-					x.terms = append(x.terms, t)
-					occ = append(occ, occurrence{})
+					seen[t] = true
+					words = append(words, t)
 				}
-				o := &occ[j]
-				o.freq++
-				length++
+				step := 1
 				if positions {
-					pos := i/2 + 1
-					o.positions = binary.AppendUvarint(o.positions, uint64(pos-o.last))
-					o.last = pos
+					step = i/2 + 1 - last
+					last = i/2 + 1
 				}
+				tokens = appendToken(tokens, step, word)
 			}
 		}
 	}
-	header := uint64(length) << 1
-	if positions {
-		header++
-	}
-	b := binary.AppendUvarint(nil, header)
-	for j, t := range x.terms {
-		b = binary.AppendUvarint(b, uint64(len(t)))
-		b = append(b, t...)
-		b = binary.AppendUvarint(b, uint64(occ[j].freq))
-		b = binary.AppendUvarint(b, uint64(len(occ[j].positions)))
-		b = append(b, occ[j].positions...)
-	}
-	x.vector = b
-}
-
-func vectorTerm(b []byte, term string, pos *[]int32) (freq, length int32) {
-	header, n := binary.Uvarint(b)
-	length = int32(header >> 1)
-	for b = b[n:]; len(b) > 0; {
-		size, n := binary.Uvarint(b)
-		match := string(b[n:n+int(size)]) == term
-		b = b[n+int(size):]
-		count, n := binary.Uvarint(b)
-		b = b[n:]
-		size, n = binary.Uvarint(b)
-		b = b[n:]
-		if match {
-			if pos != nil && header&1 != 0 {
-				at := int32(0)
-				for p := b[:size]; len(p) > 0; {
-					delta, n := binary.Uvarint(p)
-					p = p[n:]
-					at += int32(delta)
-					*pos = append(*pos, at)
-				}
-			}
-			return int32(count), length
-		}
-		b = b[size:]
-	}
-	return 0, length
+	x.tokens, x.unplaced = string(tokens), !positions && len(tokens) > 0
+	return words
 }
 
 // esShardMap is an ES index's mappings, as a shard indexes under them.

@@ -12,7 +12,7 @@ require (
 	github.com/glycerine/vfs v0.4.2
 	github.com/glycerine/yogadb v0.27.2
 	github.com/go-rod/rod v0.116.2
-	github.com/jpg/goardex v1.0.0
+	github.com/jpg/goardex v1.0.1-0.20261231171243-68c51bef7e25
 	github.com/jpg/goaring v1.0.0
 	github.com/klauspost/compress v1.20.5
 	golang.org/x/crypto v0.59.0

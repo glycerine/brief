@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/jpg/goardex"
+	"github.com/jpg/goardex/analysis"
 	"github.com/jpg/goaring"
 )
 
@@ -31,17 +32,59 @@ type segmentFile struct {
 	Incomplete []string `json:",omitempty"`
 }
 
+// indexLayout changes whenever segments hold documents in another way.
+// 1 has texts in Goardex text fields. Before it they were keywords and
+// vectors, which would give wrong field lengths here.
+const indexLayout = 1
+
 type indexManifest struct {
-	Seq   uint64
-	Files []segmentFile
+	Layout int
+	Seq    uint64
+	Files  []segmentFile
 }
 
+// A path is text in one row and holds plain values in another when its
+// mapping changed between them, so a segment can have both of it.
 type segmentField struct {
-	terms      goardex.KeywordField
-	numbers    goardex.Float64Field
-	words      goardex.Column[string]
-	nums       goardex.Column[float64]
-	vector, dv goardex.Column[[]byte]
+	words    *goardex.Words       // of the texts, nil without any
+	unplaced goardex.Column[bool] // texts whose positions say nothing
+	terms    goardex.KeywordField // the plain values
+	plain    bool                 // whether there are any
+	values   goardex.Column[string]
+	numbers  goardex.Float64Field
+	nums     goardex.Column[float64]
+	dv       goardex.Column[[]byte]
+}
+
+// Brief analyzes a document before it reaches Goardex, and a merge has
+// no text to analyze again. The text of a Goardex field is therefore the
+// list of its tokens: each one's distance from the last (positions count
+// from 1), its size and its bytes.
+type tokenList struct{}
+
+func (tokenList) Name() string    { return "brief-tokens" }
+func (tokenList) Version() uint32 { return 1 }
+func (tokenList) Analyze(dst []analysis.Token, text []byte) []analysis.Token {
+	at := -1
+	for len(text) > 0 {
+		step, n := binary.Uvarint(text)
+		size, m := binary.Uvarint(text[n:])
+		text = text[n+m:]
+		at += int(step)
+		dst = append(dst, analysis.Token{Word: text[:size:size], Position: at})
+		text = text[size:]
+	}
+	return dst
+}
+
+func appendToken[T string | []byte](b []byte, step int, word T) []byte {
+	b = binary.AppendUvarint(b, uint64(step))
+	b = binary.AppendUvarint(b, uint64(len(word)))
+	return append(b, word...)
+}
+
+func textField(n string) goardex.TextField {
+	return goardex.Text("w"+n, tokenList{}).WithPositions()
 }
 
 type indexSegment struct {
@@ -80,13 +123,15 @@ type indexView struct {
 }
 
 func buildSegment(rows []indexRow) (segmentFile, []byte, error) {
-	type columns struct{ numeric, vector, dv, incomplete bool }
+	type columns struct{ text, unplaced, plain, numeric, dv, incomplete bool }
 	paths := map[string]columns{}
 	for _, r := range rows {
 		for p, x := range r.fields {
 			c := paths[p]
 			c.numeric = c.numeric || len(x.numbers) > 0
-			c.vector = c.vector || len(x.vector) > 0
+			c.text = c.text || len(x.tokens) > 0
+			c.unplaced = c.unplaced || x.unplaced
+			c.plain = c.plain || len(x.terms) > 0
 			c.dv = c.dv || len(x.dv) > 0
 			c.incomplete = c.incomplete || x.incomplete
 			paths[p] = c
@@ -102,12 +147,17 @@ func buildSegment(rows []indexRow) (segmentFile, []byte, error) {
 		}
 		n := strconv.Itoa(i)
 		names[p] = n
-		fields = append(fields, goardex.Keyword("t"+n))
+		if c.text {
+			fields = append(fields, textField(n))
+		}
+		if c.unplaced {
+			fields = append(fields, goardex.Bool("u"+n))
+		}
+		if c.plain {
+			fields = append(fields, goardex.Keyword("t"+n))
+		}
 		if c.numeric {
 			fields = append(fields, goardex.Float64("n"+n))
-		}
-		if c.vector {
-			fields = append(fields, goardex.Stored("v"+n))
 		}
 		if c.dv {
 			fields = append(fields, goardex.Stored("d"+n))
@@ -125,12 +175,17 @@ func buildSegment(rows []indexRow) (segmentFile, []byte, error) {
 		}
 		for path, x := range r.fields {
 			n := names[path]
-			values = append(values, goardex.Keyword("t"+n).Value(x.terms...))
+			if len(x.tokens) > 0 {
+				values = append(values, textField(n).Value(x.tokens))
+			}
+			if x.unplaced {
+				values = append(values, goardex.Bool("u"+n).Value(true))
+			}
+			if len(x.terms) > 0 {
+				values = append(values, goardex.Keyword("t"+n).Value(x.terms...))
+			}
 			if len(x.numbers) > 0 {
 				values = append(values, goardex.Float64("n"+n).Value(x.numbers...))
-			}
-			if len(x.vector) > 0 {
-				values = append(values, goardex.Stored("v"+n).Value(x.vector))
 			}
 			if len(x.dv) > 0 {
 				values = append(values, goardex.Stored("d"+n).Value(x.dv))
@@ -160,18 +215,25 @@ func readSegment(file segmentFile, data []byte) (*indexSegment, error) {
 	for i, p := range file.Paths {
 		n := strconv.Itoa(i)
 		f := &segmentField{terms: goardex.Keyword("t" + n), numbers: goardex.Float64("n" + n)}
-		if f.words, err = f.terms.Column(ix); err != nil {
-			return nil, err
-		}
-		// A missing optional column has the zero Column value, for
-		// which At and All return no values.
-		if ix.Has(f.numbers) {
-			if f.nums, err = f.numbers.Column(ix); err != nil {
+		if col := textField(n); ix.Has(col) {
+			if f.words, err = col.Words(ix); err != nil {
 				return nil, err
 			}
 		}
-		if col := goardex.Stored("v" + n); ix.Has(col) {
-			if f.vector, err = col.Column(ix); err != nil {
+		// A missing optional column has the zero Column value, for
+		// which At and All return no values.
+		if col := goardex.Bool("u" + n); ix.Has(col) {
+			if f.unplaced, err = col.Column(ix); err != nil {
+				return nil, err
+			}
+		}
+		if f.plain = ix.Has(f.terms); f.plain {
+			if f.values, err = f.terms.Column(ix); err != nil {
+				return nil, err
+			}
+		}
+		if ix.Has(f.numbers) {
+			if f.nums, err = f.numbers.Column(ix); err != nil {
 				return nil, err
 			}
 		}
@@ -185,40 +247,117 @@ func readSegment(file segmentFile, data []byte) (*indexSegment, error) {
 	return s, nil
 }
 
-func (s *indexSegment) row(doc goardex.Doc, id string) indexRow {
-	r := indexRow{id: id}
-	if del, _ := s.deleted.At(doc); del {
-		return r
+// rows reads documents back as the rows they came from.
+func (s *indexSegment) rows(docs []goardex.Doc) ([]indexRow, error) {
+	out := make([]indexRow, len(docs))
+	at := make([]int, s.ix.Len()) // 1 + a document's place in docs
+	for i, d := range docs {
+		out[i].id, _ = s.keys.At(d)
+		if del, _ := s.deleted.At(d); !del {
+			out[i].fields = map[string]indexField{}
+			at[d] = i + 1
+		}
 	}
-	r.fields = map[string]indexField{}
 	for path, f := range s.fields {
-		words := slices.Collect(f.words.All(doc))
-		if len(words) == 0 {
-			continue
+		partial := slices.Contains(s.file.Incomplete, path)
+		texts, err := f.texts(at, len(docs))
+		if err != nil {
+			return nil, err
 		}
-		vector, _ := f.vector.At(doc)
-		dv, _ := f.dv.At(doc)
-		r.fields[path] = indexField{
-			terms: words, numbers: slices.Collect(f.nums.All(doc)), vector: vector, dv: dv,
-			incomplete: slices.Contains(s.file.Incomplete, path) && slices.Contains(words, esLongValue),
+		for i, d := range docs {
+			if at[d] == 0 {
+				continue
+			}
+			x := indexField{terms: slices.Collect(f.values.All(d)), numbers: slices.Collect(f.nums.All(d))}
+			if x.dv, _ = f.dv.At(d); texts != nil {
+				x.tokens = texts[i].tokens
+				x.unplaced, _ = f.unplaced.At(d)
+			}
+			if len(x.terms) == 0 && x.tokens == "" {
+				continue
+			}
+			x.incomplete = partial && (texts != nil && texts[i].long || slices.Contains(x.terms, esLongValue))
+			out[i].fields[path] = x
 		}
 	}
-	return r
+	return out, nil
+}
+
+type rowText struct {
+	tokens string
+	long   bool // has a word too long to be a term
+}
+
+// texts puts the texts of n documents together again from the places of
+// each word. at has 1 + the place of a document in the result, or 0.
+func (f *segmentField) texts(at []int, n int) ([]rowText, error) {
+	if f.words == nil {
+		return nil, nil
+	}
+	words, err := f.words.Counts("")
+	if err != nil {
+		return nil, err
+	}
+	slots := make([][]int32, n) // 1 + the word at each position
+	for w := range words {
+		p, err := f.words.Find(words[w].Value)
+		if err != nil {
+			return nil, err
+		}
+		for p.Next() {
+			i := at[p.Doc()] - 1
+			if i < 0 {
+				continue
+			}
+			places, err := p.Positions()
+			if err != nil {
+				return nil, err
+			}
+			if last := int(places[len(places)-1]); last >= len(slots[i]) {
+				size := max(last+1, f.words.Length(p.Doc()))
+				slots[i] = append(slots[i], make([]int32, size-len(slots[i]))...)
+			}
+			for _, x := range places {
+				slots[i][x] = int32(w + 1)
+			}
+		}
+	}
+	out := make([]rowText, n)
+	var b []byte
+	for i, s := range slots {
+		b = b[:0]
+		last := -1
+		for x, w := range s {
+			if w == 0 {
+				continue
+			}
+			word := words[w-1].Value
+			out[i].long = out[i].long || word == esLongValue
+			b = appendToken(b, x-last, word)
+			last = x
+		}
+		out[i].tokens = string(b)
+		slots[i] = nil
+	}
+	return out, nil
+}
+
+// length is how many terms the field has in a document, for BM25.
+func (f *segmentField) length(doc goardex.Doc) int {
+	n := 0
+	if f.words != nil {
+		n = f.words.Length(doc)
+	}
+	for range f.values.All(doc) {
+		n++
+	}
+	return n
 }
 
 func (v *indexView) adjust(s *indexSegment, doc goardex.Doc, sign int) {
 	v.count += sign
 	for path, f := range s.fields {
-		length := 0
-		if vec, ok := f.vector.At(doc); ok {
-			header, _ := binary.Uvarint(vec)
-			length = int(header >> 1)
-		} else {
-			for range f.words.All(doc) {
-				length++
-			}
-		}
-		if length > 0 {
+		if length := f.length(doc); length > 0 {
 			st := v.stats[path]
 			st.docs += sign
 			st.total += sign * length
@@ -295,8 +434,8 @@ func openShardIndex(dir string, lcp uint64) (*shardIndex, uint64, error) {
 	if err = json.Unmarshal(data, &m); err != nil {
 		return nil, 0, err
 	}
-	if m.Seq > lcp {
-		return idx, 0, nil
+	if m.Seq > lcp || m.Layout != indexLayout {
+		return idx, 0, nil // index the documents again
 	}
 	for _, f := range m.Files {
 		if filepath.Base(f.Name) != f.Name || !strings.HasSuffix(f.Name, ".gdx") {
@@ -324,7 +463,7 @@ func openShardIndex(dir string, lcp uint64) (*shardIndex, uint64, error) {
 // Merge a suffix when enough batches of comparable size accumulate.
 // Replay Goardex columns, preserving the mapping at the original write.
 // Tombstones are needed until the merge includes the oldest segment.
-func (idx *shardIndex) compact(rows []indexRow) (int, []indexRow) {
+func (idx *shardIndex) compact(rows []indexRow) (int, []indexRow, error) {
 	parts := idx.view.parts
 	keep := len(parts)
 	size := len(rows)
@@ -342,7 +481,7 @@ func (idx *shardIndex) compact(rows []indexRow) (int, []indexRow) {
 		keep -= 7
 	}
 	if keep == len(parts) {
-		return keep, rows
+		return keep, rows, nil
 	}
 	seen := make(map[string]bool, size)
 	out := make([]indexRow, 0, size)
@@ -354,6 +493,7 @@ func (idx *shardIndex) compact(rows []indexRow) (int, []indexRow) {
 	}
 	for j := len(parts) - 1; j >= keep; j-- {
 		s := parts[j]
+		var docs []goardex.Doc
 		for i := range s.ix.Len() {
 			d := goardex.Doc(i)
 			id, _ := s.keys.At(d)
@@ -364,14 +504,22 @@ func (idx *shardIndex) compact(rows []indexRow) (int, []indexRow) {
 			if keep == 0 && s.hidden[i] {
 				continue
 			}
-			out = append(out, s.row(d, id))
+			docs = append(docs, d)
 		}
+		old, err := s.rows(docs)
+		if err != nil {
+			return 0, nil, err
+		}
+		out = append(out, old...)
 	}
-	return keep, out
+	return keep, out, nil
 }
 
 func (idx *shardIndex) Batch(b *indexBatch) error {
-	keep, rows := idx.compact(b.rows)
+	keep, rows, err := idx.compact(b.rows)
+	if err != nil {
+		return err
+	}
 	old := idx.view
 	v := &indexView{parts: slices.Clone(old.parts[:keep]), stats: maps.Clone(old.stats), count: old.count}
 	// A merged suffix keeps the newest row or tombstone for every key.
@@ -387,7 +535,6 @@ func (idx *shardIndex) Batch(b *indexBatch) error {
 	var data []byte
 	var file segmentFile
 	if len(rows) > 0 {
-		var err error
 		file, data, err = buildSegment(rows)
 		if err != nil {
 			return err
@@ -402,7 +549,7 @@ func (idx *shardIndex) Batch(b *indexBatch) error {
 	}
 	seq := b.seq
 	if idx.dir != "" {
-		m := indexManifest{Seq: seq}
+		m := indexManifest{Layout: indexLayout, Seq: seq}
 		for _, p := range v.parts {
 			m.Files = append(m.Files, p.file)
 		}
@@ -514,7 +661,84 @@ func (v *indexView) matches(path string, filter func(*segmentField) goardex.Filt
 }
 
 func (v *indexView) postings(path, term string) ([]int32, bool) {
-	return v.matches(path, func(f *segmentField) goardex.Filter { return f.terms.In(term) })
+	p, _, err := v.find(path, term, false)
+	if err != nil {
+		return nil, false
+	}
+	return p.docs, true
+}
+
+// find reads the live documents holding a term, with how often a text
+// has it and, on request, where.
+func (v *indexView) find(path, term string, places bool) (*esPostings, *esPositions, error) {
+	out := &esPostings{}
+	var at *esPositions
+	if places {
+		at = &esPositions{off: make([]int32, 1)}
+	}
+	add := func(num, freq int32) {
+		out.docs = append(out.docs, num)
+		out.freq = append(out.freq, freq)
+		if places {
+			at.off = append(at.off, int32(len(at.pos)))
+		}
+	}
+	var scratch goaring.Bitmap
+	for _, p := range v.parts {
+		f := p.fields[path]
+		if f == nil {
+			continue
+		}
+		var plain []uint32 // documents where the term is a whole value
+		if f.plain {
+			set, err := p.ix.NewSearcher().Matches(context.Background(), &scratch, goardex.Query{}, f.terms.In(term))
+			if err != nil {
+				return nil, nil, err
+			}
+			for d := range set.All() {
+				if !p.hidden[d] {
+					plain = append(plain, d)
+				}
+			}
+		}
+		if f.words != nil {
+			found, err := f.words.Find(term)
+			if err != nil {
+				return nil, nil, err
+			}
+			out.docs = slices.Grow(out.docs, found.Docs()+len(plain))
+			out.freq = slices.Grow(out.freq, found.Docs()+len(plain))
+			for found.Next() {
+				d := found.Doc()
+				if p.hidden[d] {
+					continue
+				}
+				for len(plain) > 0 && plain[0] < uint32(d) {
+					add(p.base+int32(plain[0]), 0)
+					plain = plain[1:]
+				}
+				if places {
+					if none, _ := f.unplaced.At(d); !none {
+						ps, err := found.Positions()
+						if err != nil {
+							return nil, nil, err
+						}
+						for _, x := range ps {
+							at.pos = append(at.pos, int32(x)+1)
+						}
+					}
+				}
+				add(p.base+int32(d), int32(found.Count()))
+			}
+		}
+		for _, d := range plain {
+			add(p.base+int32(d), 0)
+		}
+	}
+	if places {
+		at.docs = out.docs
+	}
+	return out, at, nil
 }
 
 func (v *indexView) terms(path, prefix string) ([]string, bool) {
@@ -524,9 +748,23 @@ func (v *indexView) terms(path, prefix string) ([]string, bool) {
 		if f == nil {
 			continue
 		}
-		counts, err := f.terms.Counts(p.ix)
-		if err != nil {
-			return nil, false
+		var counts []goardex.Count
+		if f.words != nil {
+			if prefix != "" && slices.Contains(p.file.Incomplete, path) {
+				return nil, false
+			}
+			words, err := f.words.Counts(prefix)
+			if err != nil {
+				return nil, false
+			}
+			counts = words
+		}
+		if f.plain {
+			values, err := f.terms.Counts(p.ix)
+			if err != nil {
+				return nil, false
+			}
+			counts = append(counts, values...)
 		}
 		checkHidden := slices.Contains(p.hidden, true)
 		for _, c := range counts {
